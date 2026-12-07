@@ -12,7 +12,7 @@
 
 | โหมด | รายละเอียด |
 |---|---|
-| Camera OCR (realtime) | CameraX `PreviewView` + `ImageAnalysis` 1280×720, `STRATEGY_KEEP_ONLY_LATEST`, throttle ~3 fps, กรอบไกด์เอกสาร/บัตร, ข้อความอ่านได้แสดงสด, ปุ่มไฟฉาย, ปุ่มสแกนภาพนิ่ง, ปุ่มแกลเลอรี |
+| Camera OCR (realtime) | CameraX `PreviewView` + `ImageAnalysis` (bound 1600×1200, `STRATEGY_KEEP_ONLY_LATEST`), throttle ~3 fps, กรอบไกด์เอกสาร/บัตร + **crop ROI กลางภาพและ upscale ก่อนส่ง ML Kit**, ข้อความอ่านได้แสดงสดพร้อมจำนวนบรรทัด/confidence, ปุ่มไฟฉาย, ปุ่มสแกนภาพนิ่ง, ปุ่มแกลเลอรี |
 | ภาพนิ่ง / เอกสาร | Photo Picker หรือถ่ายภาพนิ่งในแอป → EXIF orientation → pipeline เดียวกัน (พร้อมเช็คบรรทัดกลับหัว 180°) |
 | บัตรประชาชน | parse เลข 13 หลัก (รองรับขีด/เว้นวรรค/OCR ที่เว้นทุกหลัก), ตรวจ checksum Mod 11, คำนำหน้า/ชื่อ-นามสกุล, วันเกิด (พ.ศ.), ที่อยู่, หน้า Result แก้ไขได้ + ปุ่มยืนยัน |
 | Auto-capture | อ่านเลขบัตรถูก checksum ติดกัน 3 เฟรม → ถ่ายภาพนิ่งอัตโนมัติ → เปิดหน้า Result |
@@ -80,6 +80,20 @@ gradle testDebugUnitTest
 - `ThaiDateParserTest` — วันที่ไทยแบบย่อ/เต็ม/ตัวเลข + พ.ศ. → ค.ศ.
 - `LineAggregatorTest` — การเรียงบรรทัด, padding box, join/average
 - `CharsetLoaderTest` — parser ของ `rec_charset.json`
+
+## การ tune ที่ทำไปแล้ว (อ้างอิงแอป OpenJot ที่อ่านไทยได้แม่น)
+
+- padding ก่อน rec: บน 25 % / ล่าง 20 % / ข้าง 15 % ของความสูง box, box สูงขั้นต่ำ 12 px
+  (สระบน/วรรณยุกต์ไทยไม่ถูกตัด) — เดิมใช้ 12 % สมมาตรทำให้วรรณยุกต์ขาด
+- ความกว้างสูงสุดที่ป้อนโมเดล 1600 px (เดิม 3200) เร็วขึ้นและตรงกับ reference
+- realtime: crop เฉพาะโซนกรอบ + upscale ให้ ML Kit เห็นตัวอักษรใหญ่ขึ้น ~1.4×,
+  ถ้ายังไม่พบ box จะลองรอบ 2 ด้วยเฟรมเต็ม + upscale 2×
+- resolution ของ `ImageAnalysis` เป็น bound 1600×1200 (CameraX เลือกขนาดที่รองรับให้เอง)
+  เพราะ 720p ทำให้บรรทัดไทยเหลือ ~14 px และ ML Kit มองไม่เห็น
+- parser บัตร: เลือกวันเกิดจากบรรทัด `เกิด…` (ไม่ใช่วันออกบัตร/หมดอายุที่อยู่แถวเดียวกัน)
+  และเลือกชื่อจากบรรทัด `ชื่อตัวและชื่อสกุล` ก่อนบรรทัด `ชื่อสกุลเดิม`
+- log ดีบัก (debug build): ขนาดเฟรม/rotation/จำนวน box/ข้อความ+confidence ต่อบรรทัด
+  ที่แท็ก `OcrRepository`, `CameraFragment`, `AksonRecognition`
 
 ## ทำไมใช้ ViewBinding (ไม่ใช้ Compose)
 
