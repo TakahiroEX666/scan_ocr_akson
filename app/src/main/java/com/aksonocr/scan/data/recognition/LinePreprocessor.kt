@@ -23,6 +23,12 @@ class LinePreprocessor(
     val minInputWidth: Int = DEFAULT_MIN_INPUT_WIDTH,
     val widthBucket: Int = DEFAULT_WIDTH_BUCKET,
     val channelOrder: ChannelOrder = ChannelOrder.BGR,
+    /**
+     * Width of a model exported with a static input width (e.g. 320). When set, the tensor is
+     * always exactly this wide and the actual pixels are left aligned + zero padded.
+     * `null` means the width is dynamic and bucket rounded, like the reference implementation.
+     */
+    val fixedTensorWidth: Int? = null,
     private val mean: Float = 0.5f,
     private val std: Float = 0.5f,
 ) {
@@ -45,11 +51,16 @@ class LinePreprocessor(
     fun prepare(bitmap: Bitmap): Prepared {
         require(bitmap.width > 0 && bitmap.height > 0) { "bitmap ว่าง" }
 
+        val fixedWidth = fixedTensorWidth?.takeIf { it >= minInputWidth }
+        val naturalLimit = fixedWidth ?: maxInputWidth
+
         val naturalWidth = ceil(inputHeight.toDouble() * bitmap.width / bitmap.height)
             .toInt()
-            .coerceIn(minInputWidth, maxInputWidth)
-        val bucketWidth = ceil(naturalWidth.toDouble() / widthBucket).toInt() * widthBucket
-        val tensorWidth = min(bucketWidth, maxInputWidth).coerceAtLeast(minInputWidth)
+            .coerceIn(minInputWidth, naturalLimit)
+        val tensorWidth = fixedWidth ?: run {
+            val bucketWidth = ceil(naturalWidth.toDouble() / widthBucket).toInt() * widthBucket
+            bucketWidth.coerceIn(minInputWidth, maxInputWidth)
+        }
 
         val scaled = if (bitmap.width == naturalWidth && bitmap.height == inputHeight) {
             bitmap
@@ -110,11 +121,12 @@ class LinePreprocessor(
 
     override fun toString(): String = String.format(
         Locale.US,
-        "LinePreprocessor(h=%d, c=%d, bucket=%d, maxW=%d, order=%s)",
+        "LinePreprocessor(h=%d, c=%d, bucket=%d, maxW=%d, fixedW=%s, order=%s)",
         inputHeight,
         channels,
         widthBucket,
         maxInputWidth,
+        fixedTensorWidth?.toString() ?: "dynamic",
         channelOrder,
     )
 
