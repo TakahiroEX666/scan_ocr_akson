@@ -62,4 +62,24 @@ class LineAggregatorTest {
         assertEquals(20, clamped.right)
         assertEquals(20, clamped.bottom)
     }
+
+    @Test
+    fun `ocr padding follows the reference app (more room above for thai marks)`() {
+        // 30 px tall box: 25 % above (7), 20 % below (6), 15 % sideways (4 -> min 6)
+        val box = LineBox(100, 100, 300, 130)
+        assertEquals(
+            LineBox(94, 93, 306, 136),
+            box.paddedForRecognition(imageWidth = 400, imageHeight = 400),
+        )
+    }
+
+    @Test
+    fun `ocr padding grows boxes that are thinner than the minimum height`() {
+        // 6 px tall box -> grown to 12 px, then padded; never clipped to a 1 px sliver.
+        val box = LineBox(10, 10, 60, 16)
+        assertEquals(
+            LineBox(4, 3, 66, 23),
+            box.paddedForRecognition(imageWidth = 200, imageHeight = 200),
+        )
+    }
 }
