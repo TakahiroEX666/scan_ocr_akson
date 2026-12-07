@@ -32,7 +32,7 @@ object BitmapUtils {
 
     /** Crops [box] out of [source]; returns null when the box is empty or out of bounds. */
     fun crop(source: Bitmap, box: LineBox): Bitmap? {
-        if (source.isRecycled) return null
+        if (source.isRecycled || source.width < 2 || source.height < 2) return null
         val left = box.left.coerceIn(0, source.width - 1)
         val top = box.top.coerceIn(0, source.height - 1)
         val right = box.right.coerceIn(left + 1, source.width)
