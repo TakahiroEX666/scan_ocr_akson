@@ -150,48 +150,67 @@ class OcrViewModel(application: Application) : AndroidViewModel(application) {
     fun canAcceptFrame(): Boolean = _cameraState.value.modelReady && !processing.get()
 
     fun onGalleryImage(uri: Uri) {
-        if (!_cameraState.value.modelReady) {
+        if (!ensureUsable()) {
             _events.tryEmit(UiEvent.Message(getString(R.string.status_model_missing)))
             return
         }
-        if (!processing.compareAndSet(false, true)) return
         viewModelScope.launch {
-            try {
-                _cameraState.update { it.copy(statusText = getString(R.string.status_reading)) }
-                val bitmap = withContext(Dispatchers.IO) { BitmapLoader.load(getApplication(), uri) }
-                if (bitmap == null) {
-                    _events.tryEmit(UiEvent.Message(getString(R.string.status_image_failed)))
-                    return@launch
-                }
-                processStill(bitmap)
-            } finally {
-                processing.set(false)
-                autoCaptureArmed = true
-                _cameraState.update { it.copy(statusText = statusIdleOrMissing()) }
+            _cameraState.update { it.copy(statusText = getString(R.string.status_reading)) }
+            val bitmap = try {
+                withContext(Dispatchers.IO) { BitmapLoader.load(getApplication(), uri) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w(TAG, "โหลดภาพจากแกลเลอรีล้มเหลว", error)
+                null
             }
+            if (bitmap == null) {
+                _events.tryEmit(UiEvent.Message(getString(R.string.status_image_failed)))
+                _cameraState.update { it.copy(statusText = statusIdleOrMissing()) }
+                return@launch
+            }
+            // Queues behind a running realtime pass instead of silently dropping the image.
+            onStillImage(bitmap)
         }
     }
 
     /** Feeds a still capture (from [com.aksonocr.scan.ui.CameraFragment]) into the pipeline. */
     fun onStillImage(bitmap: Bitmap) {
-        if (!_cameraState.value.modelReady) {
+        if (!ensureUsable() || !viewModelScope.isActive) {
             BitmapUtils.safeRecycle(bitmap)
-            _events.tryEmit(UiEvent.Message(getString(R.string.status_model_missing)))
+            if (!released) _events.tryEmit(UiEvent.Message(getString(R.string.status_model_missing)))
             return
         }
         if (!processing.compareAndSet(false, true)) {
-            BitmapUtils.safeRecycle(bitmap)
+            queueStillImage(bitmap)
             return
         }
         viewModelScope.launch {
             try {
                 processStill(bitmap)
+            } catch (cancelled: CancellationException) {
+                BitmapUtils.safeRecycle(bitmap)
+                throw cancelled
             } finally {
-                processing.set(false)
-                autoCaptureArmed = true
-                _cameraState.update { it.copy(statusText = statusIdleOrMissing()) }
+                finishStillProcessing()
             }
         }
+    }
+
+    private fun queueStillImage(bitmap: Bitmap) {
+        synchronized(pendingLock) {
+            pendingStill?.let { BitmapUtils.safeRecycle(it) }
+            pendingStill = bitmap
+        }
+        _events.tryEmit(UiEvent.Message(getString(R.string.status_reading)))
+    }
+
+    private fun finishStillProcessing() {
+        processing.set(false)
+        autoCaptureArmed = true
+        _cameraState.update { it.copy(statusText = statusIdleOrMissing()) }
+        val queued = synchronized(pendingLock) { pendingStill.also { pendingStill = null } }
+        if (queued != null && !released) onStillImage(queued)
     }
 
     // ---------------------------------------------------------------- realtime frames
@@ -200,7 +219,7 @@ class OcrViewModel(application: Application) : AndroidViewModel(application) {
      * Called from the CameraX analyzer thread. The caller hands over ownership of [bitmap].
      */
     fun onCameraFrame(bitmap: Bitmap) {
-        if (!_cameraState.value.modelReady) {
+        if (!ensureUsable() || !viewModelScope.isActive) {
             BitmapUtils.safeRecycle(bitmap)
             return
         }
@@ -220,14 +239,23 @@ class OcrViewModel(application: Application) : AndroidViewModel(application) {
                 val mode = _cameraState.value.mode
                 val result = ocrRepository.recognize(bitmap, mode, upsideDownCheck = false)
                 handleRealtimeResult(result)
-            } catch (error: Throwable) {
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
                 Log.w(TAG, "อ่านเฟรมกล้องล้มเหลว", error)
                 _events.tryEmit(UiEvent.Message(error.message ?: getString(R.string.status_frames_none)))
             } finally {
                 BitmapUtils.safeRecycle(bitmap)
-                processing.set(false)
+                releaseFrameGuard()
             }
         }
+    }
+
+    /** Frees the single-flight guard and starts a still that was queued meanwhile. */
+    private fun releaseFrameGuard() {
+        processing.set(false)
+        val queued = synchronized(pendingLock) { pendingStill.also { pendingStill = null } }
+        if (queued != null && !released) onStillImage(queued)
     }
 
     private fun handleRealtimeResult(result: OcrResult) {
@@ -290,7 +318,9 @@ class OcrViewModel(application: Application) : AndroidViewModel(application) {
             // Stills get the extra 180° check: cheap enough for a single image.
             val result = ocrRepository.recognize(bitmap, mode, upsideDownCheck = true)
             publishResult(result)
-        } catch (error: Throwable) {
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
             Log.w(TAG, "อ่านภาพนิ่งล้มเหลว", error)
             _events.tryEmit(
                 UiEvent.Message(
@@ -353,6 +383,8 @@ class OcrViewModel(application: Application) : AndroidViewModel(application) {
 
     // ---------------------------------------------------------------- helpers
 
+    private fun ensureUsable(): Boolean = !released && _cameraState.value.modelReady
+
     private fun statusIdleOrMissing(): String = if (_cameraState.value.modelReady) {
         getString(R.string.status_idle)
     } else {
@@ -364,7 +396,15 @@ class OcrViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         super.onCleared()
-        ocrRepository.close()
+        released = true
+        synchronized(pendingLock) {
+            pendingStill?.let { BitmapUtils.safeRecycle(it) }
+            pendingStill = null
+        }
+        // Closing the ONNX session may wait for an in-flight run, so never do it on the main
+        // thread. The detached scope outlives this ViewModel on purpose.
+        val repository = ocrRepository
+        CoroutineScope(Dispatchers.IO).launch { runCatching { repository.close() } }
     }
 
     companion object {
