@@ -4,6 +4,7 @@ import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtException
 import ai.onnxruntime.OrtSession
+import ai.onnxruntime.TensorInfo
 import android.graphics.Bitmap
 import android.util.Log
 import com.aksonocr.scan.data.recognition.decode.CtcGreedyDecoder
@@ -44,6 +45,10 @@ class AksonRecognitionEngine(
     private val preprocessor: LinePreprocessor
     private val decoder: TokenDecoder
 
+    /** Set once [close] ran, so a late call can never touch a closed native session. */
+    @Volatile
+    private var closed = false
+
     override val info: String
 
     init {
@@ -65,7 +70,8 @@ class AksonRecognitionEngine(
             ?: throw IllegalStateException("โมเดลไม่มี output")
 
         // Read the real metadata instead of assuming [1,3,48,W].
-        val tensorInfo = session.inputInfo[inputName]?.tensorInfo
+        // NodeInfo exposes `info: ValueInfo`; for tensors that instance is a TensorInfo.
+        val tensorInfo = session.inputInfo[inputName]?.info as? TensorInfo
         inputShape = tensorInfo?.shape ?: DEFAULT_INPUT_SHAPE
 
         val channels = inputShape.getOrNull(1)?.takeIf { it in 1L..4L }?.toInt()
@@ -96,6 +102,7 @@ class AksonRecognitionEngine(
 
     @Synchronized
     override fun recognize(bitmap: Bitmap, upsideDownCheck: Boolean): LineRecognition {
+        check(!closed) { "engine ถูกปิดแล้ว" }
         val upright = runOnce(bitmap, upsideDown = false)
         if (!upsideDownCheck) return upright
 
@@ -123,7 +130,7 @@ class AksonRecognitionEngine(
             prepared.tensorWidth.toLong(),
         )
 
-        try {
+        return try {
             OnnxTensor.createTensor(environment, prepared.data, shape).use { tensor ->
                 session.run(mapOf(inputName to tensor)).use { result ->
                     val output = result.get(0)
@@ -177,7 +184,14 @@ class AksonRecognitionEngine(
         return steps.coerceIn(1, totalSteps)
     }
 
+    /**
+     * Blocks until an in-flight [recognize] finishes, then releases the native session.
+     * Synchronising with the same monitor prevents `session.run` from touching freed memory.
+     */
+    @Synchronized
     override fun close() {
+        if (closed) return
+        closed = true
         runCatching { session.close() }
             .onFailure { Log.w(TAG, "ปิด session ไม่สำเร็จ", it) }
         runCatching { sessionOptions.close() }
