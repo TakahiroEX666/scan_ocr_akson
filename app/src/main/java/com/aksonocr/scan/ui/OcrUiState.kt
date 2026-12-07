@@ -16,7 +16,6 @@ data class CameraUiState(
     val liveHint: String = "",
     val modelReady: Boolean = false,
     val modelDirectory: String = "",
-    val autoCaptureArmed: Boolean = true,
 )
 
 /** Snapshot shown on the result screen; all fields are editable by the user. */
