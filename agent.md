@@ -150,3 +150,4 @@ UI ที่ต้องการ:
 - ห้ามใช้ cloud OCR
 - ห้ามเดาชื่อ input/output ของ ONNX โดยไม่ตรวจ metadata
 - ห้ามเขียนโค้ดที่จะ crash เมื่อ boundingBox เป็น null
+
