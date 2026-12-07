@@ -11,6 +11,7 @@ import com.aksonocr.scan.data.recognition.decode.CtcGreedyDecoder
 import com.aksonocr.scan.data.recognition.decode.DecodedText
 import com.aksonocr.scan.data.recognition.decode.TokenDecoder
 import com.aksonocr.scan.util.BitmapUtils
+import java.nio.FloatBuffer
 import kotlin.math.ceil
 
 /**
@@ -22,9 +23,8 @@ import kotlin.math.ceil
  * * Input is NCHW Float32, normalised like the reference implementation.
  * * Decoding is CTC greedy by default; a seq2seq decoder can be injected instead.
  *
- * Not thread safe by itself: [recognize] is `@Synchronized` so a single session is never
- * used concurrently (ONNX Runtime allows it, but serialising keeps timings predictable
- * and bounds memory on low-end devices).
+ * Not thread safe by itself: [recognize] and [close] share one monitor, so the native
+ * session is never used after it was closed and two runs never overlap.
  */
 class AksonRecognitionEngine(
     modelBytes: ByteArray,
@@ -37,7 +37,7 @@ class AksonRecognitionEngine(
 ) : RecognitionEngine {
 
     private val environment: OrtEnvironment = OrtEnvironment.getEnvironment()
-    private val sessionOptions: OrtSession.SessionOptions = OrtSession.SessionOptions()
+    private val sessionOptions: OrtSession.SessionOptions
     private val session: OrtSession
     private val inputName: String
     private val outputName: String
@@ -55,6 +55,7 @@ class AksonRecognitionEngine(
         require(modelBytes.size > MIN_MODEL_BYTES) { "ไฟล์ rec.onnx เล็กผิดปกติ (${modelBytes.size} bytes)" }
         require(charset.isNotEmpty()) { "charset ว่าง" }
 
+        sessionOptions = OrtSession.SessionOptions()
         session = try {
             sessionOptions.setIntraOpNumThreads(INFERENCE_THREADS)
             sessionOptions.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
@@ -64,34 +65,31 @@ class AksonRecognitionEngine(
             throw IllegalStateException("โหลด rec.onnx ไม่สำเร็จ: ${error.message}", error)
         }
 
-        inputName = session.inputNames.firstOrNull()
-            ?: throw IllegalStateException("โมเดลไม่มี input")
-        outputName = session.outputNames.firstOrNull()
-            ?: throw IllegalStateException("โมเดลไม่มี output")
+        // Read the real metadata instead of assuming [1,3,48,W]. If anything here fails we
+        // must release the native objects we already created.
+        val metadata = try {
+            readMetadata(session)
+        } catch (error: Throwable) {
+            runCatching { session.close() }
+            runCatching { sessionOptions.close() }
+            throw error
+        }
 
-        // Read the real metadata instead of assuming [1,3,48,W].
-        // NodeInfo exposes `info: ValueInfo`; for tensors that instance is a TensorInfo.
-        val tensorInfo = session.inputInfo[inputName]?.info as? TensorInfo
-        inputShape = tensorInfo?.shape ?: DEFAULT_INPUT_SHAPE
-
-        val channels = inputShape.getOrNull(1)?.takeIf { it in 1L..4L }?.toInt()
-            ?: LinePreprocessor.DEFAULT_CHANNELS
-        val height = inputShape.getOrNull(2)?.takeIf { it in 8L..256L }?.toInt()
-            ?: LinePreprocessor.DEFAULT_INPUT_HEIGHT
-        val maxWidth = inputShape.getOrNull(3)?.takeIf { it > 0 }?.toInt()
-            ?: LinePreprocessor.DEFAULT_MAX_INPUT_WIDTH
-
+        inputName = metadata.inputName
+        outputName = metadata.outputName
+        inputShape = metadata.inputShape
         preprocessor = LinePreprocessor(
-            inputHeight = height,
-            channels = channels,
-            maxInputWidth = maxWidth,
+            inputHeight = metadata.height,
+            channels = metadata.channels,
+            maxInputWidth = metadata.maxWidth,
+            fixedTensorWidth = metadata.fixedWidth,
         )
         decoder = decoderFactory(charset, blankIndex)
 
         info = buildString {
             append("rec.onnx input=").append(inputName)
             append(' ').append(inputShape.contentToString())
-            append(" type=").append(tensorInfo?.type?.name ?: "FLOAT")
+            append(" type=").append(metadata.typeName)
             append(" output=").append(outputName)
             append(" charset=").append(charset.size)
             append(" blank=").append(blankIndex)
@@ -131,9 +129,12 @@ class AksonRecognitionEngine(
         )
 
         return try {
-            OnnxTensor.createTensor(environment, prepared.data, shape).use { tensor ->
+            // FloatBuffer overload is the only shape-aware API that accepts a FloatArray.
+            val buffer = FloatBuffer.wrap(prepared.data)
+            OnnxTensor.createTensor(environment, buffer, shape).use { tensor ->
                 session.run(mapOf(inputName to tensor)).use { result ->
-                    val output = result.get(0)
+                    // Prefer the metadata output name, fall back to the first output.
+                    val output: Any? = result.get(outputName).orElse(null) ?: result.get(0)
                     if (output !is OnnxTensor) {
                         throw IllegalStateException("output ของ rec.onnx ไม่ใช่ tensor")
                     }
@@ -172,9 +173,9 @@ class AksonRecognitionEngine(
     }
 
     /**
-     * The tensor is right-padded to a multiple of 16 columns; timesteps that only see the
-     * padding must not be decoded. Mirrors `T = ceil(validWidth / tensorWidth * T)` in
-     * the Python reference.
+     * The tensor is right-padded (or, for a fixed-width export, exactly sized); timesteps that
+     * only see the padding must not be decoded. Mirrors `T = ceil(validWidth / tensorWidth * T)`
+     * in the Python reference.
      */
     private fun computeValidSteps(totalSteps: Int, prepared: LinePreprocessor.Prepared): Int {
         if (totalSteps <= 0) return 0
@@ -199,10 +200,60 @@ class AksonRecognitionEngine(
         // OrtEnvironment is a process-wide singleton; never close it here.
     }
 
+    private data class Metadata(
+        val inputName: String,
+        val outputName: String,
+        val inputShape: LongArray,
+        val typeName: String,
+        val channels: Int,
+        val height: Int,
+        val maxWidth: Int,
+        val fixedWidth: Int?,
+    )
+
+    private fun readMetadata(session: OrtSession): Metadata {
+        val inputName = session.inputNames.firstOrNull()
+            ?: throw IllegalStateException("โมเดลไม่มี input")
+        val outputName = session.outputNames.firstOrNull()
+            ?: throw IllegalStateException("โมเดลไม่มี output")
+
+        // NodeInfo exposes `info: ValueInfo`; for tensors that instance is a TensorInfo.
+        val tensorInfo = session.inputInfo[inputName]?.info as? TensorInfo
+        val shape = tensorInfo?.shape ?: DEFAULT_INPUT_SHAPE
+
+        val channels = shape.getOrNull(1)?.takeIf { it in 1L..4L }?.toInt()
+            ?: LinePreprocessor.DEFAULT_CHANNELS
+        val height = shape.getOrNull(2)?.takeIf { it in 8L..256L }?.toInt()
+            ?: LinePreprocessor.DEFAULT_INPUT_HEIGHT
+
+        // A static width (e.g. 320 or 1600) must be fed exactly, otherwise every run fails.
+        val fixedWidth = shape.getOrNull(3)
+            ?.takeIf { it > 0 }
+            ?.toInt()
+            ?.coerceIn(LinePreprocessor.DEFAULT_MIN_INPUT_WIDTH, MAX_MODEL_WIDTH)
+        val maxWidth = fixedWidth
+            ?: LinePreprocessor.DEFAULT_MAX_INPUT_WIDTH.coerceAtMost(MAX_MODEL_WIDTH)
+
+        return Metadata(
+            inputName = inputName,
+            outputName = outputName,
+            inputShape = shape,
+            typeName = tensorInfo?.type?.name ?: "FLOAT",
+            channels = channels,
+            height = height,
+            maxWidth = maxWidth,
+            fixedWidth = fixedWidth,
+        )
+    }
+
     companion object {
         private const val TAG = "AksonRecognition"
 
         private const val MIN_MODEL_BYTES = 1024
+
+        /** Guard against a broken export declaring a gigantic static width. */
+        private const val MAX_MODEL_WIDTH = 4096
+
         private val DEFAULT_INPUT_SHAPE = longArrayOf(1, 3, 48, -1)
         private const val DEFAULT_UPSIDE_DOWN_MARGIN = 0.05f
 
