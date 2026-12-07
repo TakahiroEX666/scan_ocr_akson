@@ -49,7 +49,7 @@ object ThaiIdCardParser {
 
         val id = extractCitizenId(rawText)
         val (prefix, fullName) = extractName(lines)
-        val birthDate = ThaiDateParser.parse(rawText)
+        val birthDate = extractBirthDate(lines) ?: ThaiDateParser.parse(rawText)
         val address = extractAddress(lines)
 
         val issues = mutableListOf<String>()
@@ -96,12 +96,26 @@ object ThaiIdCardParser {
 
     /**
      * @return (prefix, name-without-prefix). Both null when no name line is found.
+     *
+     * Lines carrying the name label (`ชื่อตัวและชื่อสกุล`, `ชื่อ-สกุล`) win over any other
+     * line that happens to contain a prefix, and the former-name line (`ชื่อสกุลเดิม`) is
+     * skipped — otherwise an old surname can be returned instead of the current one.
      */
     private fun extractName(lines: List<String>): Pair<String?, String?> {
-        for ((index, line) in lines.withIndex()) {
-            val match = prefixRegex.find(line) ?: continue
-            if (line.contains(ADDRESS_LABEL)) continue
+        val indicesByPriority = lines.indices.sortedBy { index ->
+            val line = lines[index]
+            when {
+                line.contains("ชื่อตัว") || line.contains("ชื่อ-สกุล") -> 0
+                line.contains("ชื่อสกุลเดิม") -> 3
+                else -> 1
+            }
+        }
 
+        for (index in indicesByPriority) {
+            val line = lines[index]
+            if (line.contains(ADDRESS_LABEL) || line.contains("ชื่อสกุลเดิม")) continue
+
+            val match = prefixRegex.find(line) ?: continue
             val prefix = match.value
             val remainder = cleanName(line.substring(match.range.last + 1))
             if (remainder.length >= 2) return prefix to remainder
@@ -111,6 +125,26 @@ object ThaiIdCardParser {
             if (next.length >= 2 && next.none { it.isDigit() }) return prefix to next
         }
         return null to null
+    }
+
+    /**
+     * Thai ID cards print `วันออกบัตร` / `วันหมดอายุ` on the same row as `เกิดวันที่`, so a
+     * whole-text date search can return the issue date. Prefer the `เกิด…` line and cut it
+     * before the neighbouring date labels.
+     */
+    private fun extractBirthDate(lines: List<String>): ThaiDate? {
+        for (line in lines) {
+            if (!line.contains("เกิด")) continue
+            val segment = line
+                .substringBefore("ออกบัตร")
+                .substringBefore("หมดอายุ")
+            ThaiDateParser.parse(segment)?.let { return it }
+        }
+        for (line in lines) {
+            if (line.contains("ออกบัตร") || line.contains("หมดอายุ")) continue
+            ThaiDateParser.parse(line)?.let { return it }
+        }
+        return null
     }
 
     private fun cleanName(raw: String): String {
