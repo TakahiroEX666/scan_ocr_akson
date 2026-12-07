@@ -92,6 +92,33 @@ class ThaiIdCardParserTest {
     }
 
     @Test
+    fun `prefers the birth date over the issue and expiry dates on the same row`() {
+        val info = ThaiIdCardParser.parse(
+            """
+            เลขประจำตัวประชาชน 1-1017-00202-65-8
+            ชื่อตัวและชื่อสกุล นายสมชาย ใจดี
+            เกิดวันที่ 1 ม.ค. 2530 วันออกบัตร 15 มี.ค. 2560 วันหมดอายุ 14 มี.ค. 2570
+            """.trimIndent(),
+        )
+
+        assertEquals("1 ม.ค. 2530", info.birthDate)
+        assertEquals("1987-01-01", info.birthDateIso)
+    }
+
+    @Test
+    fun `ignores the former surname line when picking the name`() {
+        val info = ThaiIdCardParser.parse(
+            """
+            ชื่อสกุลเดิม นางสาวสมหญิง ใจดี
+            ชื่อตัวและชื่อสกุล นายสมชาย ใจดี
+            """.trimIndent(),
+        )
+
+        assertEquals("นาย", info.prefix)
+        assertEquals("สมชาย ใจดี", info.fullName)
+    }
+
+    @Test
     fun `handles empty text`() {
         val info = ThaiIdCardParser.parse("")
         assertNull(info.citizenId)
