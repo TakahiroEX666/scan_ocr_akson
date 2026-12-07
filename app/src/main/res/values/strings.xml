@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Akson OCR Scanner</string>
+
+    <!-- Camera screen -->
+    <string name="mode_document">เอกสาร</string>
+    <string name="mode_id_card">บัตรประชาชน</string>
+    <string name="btn_flash_on">เปิดไฟฉาย</string>
+    <string name="btn_flash_off">ปิดไฟฉาย</string>
+    <string name="btn_capture">สแกนภาพนิ่ง</string>
+    <string name="btn_gallery">แกลเลอรี</string>
+    <string name="status_loading_model">กำลังโหลดโมเดล…</string>
+    <string name="status_scanning">กำลังสแกน…</string>
+    <string name="status_idle">พร้อมสแกน</string>
+    <string name="status_model_missing">ยังไม่มีไฟล์โมเดล (rec.onnx / rec_charset.json)</string>
+    <string name="status_model_ready">โมเดลพร้อมใช้งาน</string>
+    <string name="btn_import_model">นำเข้าโมเดล</string>
+    <string name="status_camera_permission_denied">ต้องอนุญาตการใช้กล้องเพื่อสแกน</string>
+    <string name="status_reading">กำลังอ่านข้อความ…</string>
+    <string name="status_frames_none">ไม่พบข้อความในเฟรมนี้</string>
+    <string name="status_auto_capture">อ่านเลขบัตรได้ถูกต้อง กำลังบันทึกภาพ…</string>
+    <string name="status_capture_failed">จับภาพไม่สำเร็จ ลองอีกครั้ง</string>
+    <string name="status_image_failed">เปิดภาพไม่สำเร็จ</string>
+
+    <!-- Result screen -->
+    <string name="result_title">ผลลัพธ์การอ่าน</string>
+    <string name="result_raw_text">ข้อความที่อ่านได้ (แก้ไขได้)</string>
+    <string name="result_citizen_id">เลขประจำตัวประชาชน</string>
+    <string name="result_full_name">ชื่อ – นามสกุล</string>
+    <string name="result_birth_date">วันเกิด</string>
+    <string name="result_address">ที่อยู่</string>
+    <string name="result_needs_review">ข้อมูลยังไม่ครบหรือ checksum ไม่ผ่าน กรุณาตรวจสอบและแก้ไขก่อนยืนยัน</string>
+    <string name="result_confirmed">ยืนยันข้อมูลแล้ว</string>
+    <string name="btn_confirm">ยืนยัน</string>
+    <string name="btn_copy">คัดลอกข้อความ</string>
+    <string name="btn_rescan">สแกนใหม่</string>
+    <string name="btn_validate">ตรวจสอบ checksum</string>
+    <string name="copied">คัดลอกแล้ว</string>
+    <string name="checksum_valid">เลขบัตรถูกต้อง (Mod 11)</string>
+    <string name="checksum_invalid">เลขบัตรไม่ถูกต้องตาม checksum</string>
+
+    <!-- Model import -->
+    <string name="import_hint">เลือกไฟล์ rec.onnx และ rec_charset.json (หรือเลือกทั้งสองพร้อมกัน)</string>
+    <string name="import_success">นำเข้าโมเดลสำเร็จ</string>
+    <string name="import_failed">นำเข้าโมเดลไม่สำเร็จ</string>
+</resources>
