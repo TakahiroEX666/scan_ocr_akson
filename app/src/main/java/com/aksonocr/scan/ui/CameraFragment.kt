@@ -59,6 +59,9 @@ class CameraFragment : Fragment(R.layout.fragment_camera) {
     private var torchEnabled = false
     private var cameraStarted = false
 
+    /** True while a still capture is in flight; blocks overlapping takePicture calls. */
+    private var capturing = false
+
     private val requestCameraPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             if (granted) {
@@ -154,7 +157,7 @@ class CameraFragment : Fragment(R.layout.fragment_camera) {
         binding.liveTextScroll.post { binding.liveTextScroll.fullScroll(View.FOCUS_DOWN) }
 
         binding.modelBanner.visibility = if (state.modelReady) View.GONE else View.VISIBLE
-        binding.buttonCapture.isEnabled = state.modelReady
+        binding.buttonCapture.isEnabled = state.modelReady && !capturing
         binding.guideOverlay.mode = state.mode
 
         val targetButton = if (state.mode == ScanMode.ID_CARD) {
@@ -273,6 +276,8 @@ class CameraFragment : Fragment(R.layout.fragment_camera) {
             toast(getString(R.string.status_capture_failed))
             return
         }
+        if (capturing) return
+        capturing = true
         _binding?.buttonCapture?.isEnabled = false
 
         capture.takePicture(
@@ -309,6 +314,7 @@ class CameraFragment : Fragment(R.layout.fragment_camera) {
     }
 
     private fun enableCaptureButton() {
+        capturing = false
         val binding = _binding ?: return
         binding.buttonCapture.post { binding.buttonCapture.isEnabled = true }
     }
