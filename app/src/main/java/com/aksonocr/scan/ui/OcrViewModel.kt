@@ -147,8 +147,12 @@ class OcrViewModel(application: Application) : AndroidViewModel(application) {
         _events.tryEmit(UiEvent.Message(getString(R.string.status_capture_failed)))
     }
 
-    /** Cheap pre-check used by the analyzer before converting a frame. */
-    fun canAcceptFrame(): Boolean = _cameraState.value.modelReady && !processing.get()
+    /** Cheap pre-check used by the analyzer before converting a frame (also applies throttle). */
+    fun canAcceptFrame(): Boolean {
+        if (released || !_cameraState.value.modelReady) return false
+        if (processing.get()) return false
+        return SystemClock.elapsedRealtime() - lastFrameAt >= FRAME_INTERVAL_MS
+    }
 
     fun onGalleryImage(uri: Uri) {
         if (!ensureUsable()) {
