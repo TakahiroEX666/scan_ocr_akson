@@ -151,3 +151,5 @@ UI ที่ต้องการ:
 - ห้ามเดาชื่อ input/output ของ ONNX โดยไม่ตรวจ metadata
 - ห้ามเขียนโค้ดที่จะ crash เมื่อ boundingBox เป็น null
 
+มีกฎสำคัญที่ต้องอธิบายเพิ่มเติม
+ - ทุกอย่างอยู่ในระบบ Environment ของ Github และ Build ผ่าน Github Action เท่านั้น
