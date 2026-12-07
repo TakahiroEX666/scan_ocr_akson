@@ -12,6 +12,7 @@ import kotlin.math.ceil
  * * width is proportional to the crop (`H * w / h`), so the aspect ratio is preserved
  * * the width is rounded up to a multiple of 16 (`bucket`) for a cheaper ONNX shape cache
  * * the extra columns are zero padded and later skipped during CTC decoding
+ * * width is capped at 1600 px, the value the reference app uses
  * * values are scaled to `[-1, 1]` with `(v / 255 - 0.5) / 0.5`
  * * channel order is **BGR** (the reference feeds OpenCV BGR buffers)
  */
@@ -140,7 +141,12 @@ class LinePreprocessor(
     companion object {
         const val DEFAULT_INPUT_HEIGHT = 48
         const val DEFAULT_CHANNELS = 3
-        const val DEFAULT_MAX_INPUT_WIDTH = 3200
+
+        /**
+         * The reference app feeds at most 1600 px wide lines (OpenJot `AksonLocalOcr.kt`);
+         * wider only costs time and re-introduces padding that must be skipped later.
+         */
+        const val DEFAULT_MAX_INPUT_WIDTH = 1600
         const val DEFAULT_MIN_INPUT_WIDTH = 8
         const val DEFAULT_WIDTH_BUCKET = 16
     }
