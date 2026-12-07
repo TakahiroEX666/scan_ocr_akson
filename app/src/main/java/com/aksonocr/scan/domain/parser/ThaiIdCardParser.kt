@@ -49,7 +49,7 @@ object ThaiIdCardParser {
 
         val id = extractCitizenId(rawText)
         val (prefix, fullName) = extractName(lines)
-        val birthDate = extractBirthDate(lines) ?: ThaiDateParser.parse(rawText)
+        val birthDate = extractBirthDate(lines, rawText)
         val address = extractAddress(lines)
 
         val issues = mutableListOf<String>()
@@ -84,8 +84,12 @@ object ThaiIdCardParser {
         }
 
         if (candidates.none { ThaiIdChecksum.isValid(it) }) {
-            val collapsed = rawText.replace(digitGapRegex, "")
-            compactIdRegex.findAll(collapsed).forEach { candidates += it.value }
+            // Collapse only inside each line: digits from different lines must never merge
+            // into a bogus 13 digit number.
+            for (line in rawText.split('\n', '\r')) {
+                val collapsed = line.replace(digitGapRegex, "")
+                compactIdRegex.findAll(collapsed).forEach { candidates += it.value }
+            }
         }
 
         if (candidates.isEmpty()) return null to false
@@ -115,14 +119,28 @@ object ThaiIdCardParser {
             val line = lines[index]
             if (line.contains(ADDRESS_LABEL) || line.contains("ชื่อสกุลเดิม")) continue
 
-            val match = prefixRegex.find(line) ?: continue
-            val prefix = match.value
-            val remainder = cleanName(line.substring(match.range.last + 1))
-            if (remainder.length >= 2) return prefix to remainder
+            val match = prefixRegex.find(line)
+            if (match != null) {
+                val remainder = cleanName(line.substring(match.range.last + 1))
+                if (remainder.length >= 2) return match.value to remainder
+            } else if (!line.contains("ชื่อ")) {
+                continue
+            }
 
-            // The name is often on the following line: `ชื่อตัวและชื่อสกุล` \n `นายสมชาย ใจดี`
-            val next = lines.getOrNull(index + 1)?.let { cleanName(it) }.orEmpty()
-            if (next.length >= 2 && next.none { it.isDigit() }) return prefix to next
+            // `ชื่อตัวและชื่อสกุล` on its own line, or a label line ending with the prefix.
+            val nextLine = lines.getOrNull(index + 1) ?: continue
+            if (nextLine.contains(ADDRESS_LABEL)) continue
+            val nextClean = cleanName(nextLine)
+            if (nextClean.length < 2 || nextClean.any { it.isDigit() }) continue
+
+            val nextMatch = prefixRegex.find(nextClean)
+            val nextPrefix = nextMatch?.value ?: match?.value
+            val nextName = if (nextMatch != null) {
+                cleanName(nextClean.substring(nextMatch.range.last + 1))
+            } else {
+                nextClean
+            }
+            if (nextName.length >= 2) return nextPrefix to nextName
         }
         return null to null
     }
@@ -132,19 +150,23 @@ object ThaiIdCardParser {
      * whole-text date search can return the issue date. Prefer the `เกิด…` line and cut it
      * before the neighbouring date labels.
      */
-    private fun extractBirthDate(lines: List<String>): ThaiDate? {
+    private fun extractBirthDate(lines: List<String>, rawText: String): ThaiDate? {
+        var sawBirthLabel = false
         for (line in lines) {
             if (!line.contains("เกิด")) continue
+            sawBirthLabel = true
             val segment = line
                 .substringBefore("ออกบัตร")
                 .substringBefore("หมดอายุ")
             ThaiDateParser.parse(segment)?.let { return it }
         }
         for (line in lines) {
-            if (line.contains("ออกบัตร") || line.contains("หมดอายุ")) continue
+            if (line.contains("เกิด") || line.contains("ออกบัตร") || line.contains("หมดอายุ")) continue
             ThaiDateParser.parse(line)?.let { return it }
         }
-        return null
+        // Fall back to a whole-text search only when the card has no "เกิด" label at all;
+        // otherwise the issue/expiry date would be returned instead.
+        return if (sawBirthLabel) null else ThaiDateParser.parse(rawText)
     }
 
     private fun cleanName(raw: String): String {
