@@ -3,7 +3,6 @@ package com.aksonocr.scan.data.recognition
 import android.graphics.Bitmap
 import java.util.Locale
 import kotlin.math.ceil
-import kotlin.math.min
 
 /**
  * Converts one cropped text line into the NCHW `FloatArray` that `rec.onnx` expects.
@@ -35,6 +34,14 @@ class LinePreprocessor(
 
     enum class ChannelOrder { BGR, RGB }
 
+    init {
+        require(widthBucket > 0) { "widthBucket ต้องมากกว่า 0" }
+        require(maxInputWidth >= minInputWidth) { "maxInputWidth ต้องไม่น้อยกว่า minInputWidth" }
+        require(fixedTensorWidth == null || fixedTensorWidth >= minInputWidth) {
+            "fixedTensorWidth ต้องไม่น้อยกว่า minInputWidth"
+        }
+    }
+
     /**
      * @param data NCHW float tensor data, size = channels * height * tensorWidth.
      * @param tensorWidth width actually fed to the model (bucket rounded).
@@ -51,7 +58,7 @@ class LinePreprocessor(
     fun prepare(bitmap: Bitmap): Prepared {
         require(bitmap.width > 0 && bitmap.height > 0) { "bitmap ว่าง" }
 
-        val fixedWidth = fixedTensorWidth?.takeIf { it >= minInputWidth }
+        val fixedWidth = fixedTensorWidth
         val naturalLimit = fixedWidth ?: maxInputWidth
 
         val naturalWidth = ceil(inputHeight.toDouble() * bitmap.width / bitmap.height)
