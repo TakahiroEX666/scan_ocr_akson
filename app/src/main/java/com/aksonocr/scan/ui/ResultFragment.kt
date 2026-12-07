@@ -40,8 +40,8 @@ class ResultFragment : Fragment(R.layout.fragment_result) {
         binding.buttonCopy.setOnClickListener { copyRawText() }
         binding.buttonConfirm.setOnClickListener { validateAndConfirm() }
         binding.buttonRescan.setOnClickListener {
-            (activity as? com.aksonocr.scan.MainActivity)?.backToCamera()
-                ?: run { parentFragmentManager.popBackStack() }
+            val host = activity as? com.aksonocr.scan.MainActivity
+            if (host != null) host.backToCamera() else parentFragmentManager.popBackStack()
         }
 
         render(viewModel.resultState.value)
