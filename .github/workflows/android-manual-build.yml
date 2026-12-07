@@ -15,7 +15,7 @@ on:
     inputs:
       gradle_version:
         description: "Gradle version injected by gradle/actions/setup-gradle"
-        required: false
+        required: true
         default: "8.9"
         type: string
       upload_artifacts:
