@@ -327,10 +327,14 @@ class OcrViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 rawText = rawText,
                 citizenId = citizenId.ifBlank { null },
+                // fullName now holds the edited "prefix + name" string, so the prefix field is cleared
+                // to avoid rendering it twice.
+                prefix = null,
                 fullName = fullName.ifBlank { null },
                 birthDate = birthDate.ifBlank { null },
                 address = address.ifBlank { null },
                 confirmed = true,
+                lowConfidence = false,
                 issues = emptyList(),
             )
         }
