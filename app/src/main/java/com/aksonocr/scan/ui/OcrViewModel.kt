@@ -93,7 +93,7 @@ class OcrViewModel(application: Application) : AndroidViewModel(application) {
     fun importModels(uris: List<Uri>) {
         if (uris.isEmpty()) return
         viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) { modelRepository.import(uris) }
+            val result = withContext(Dispatchers.IO) { modelRepository.importFiles(uris) }
             when (result) {
                 is ModelRepository.ImportResult.Success -> {
                     // Drop the old session so the next scan uses the freshly imported model.
