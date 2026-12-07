@@ -176,9 +176,13 @@ class OcrViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Feeds a still capture (from [com.aksonocr.scan.ui.CameraFragment]) into the pipeline. */
     fun onStillImage(bitmap: Bitmap) {
-        if (!ensureUsable() || !viewModelScope.isActive) {
+        if (!ensureUsable()) {
             BitmapUtils.safeRecycle(bitmap)
             if (!released) _events.tryEmit(UiEvent.Message(getString(R.string.status_model_missing)))
+            return
+        }
+        if (!viewModelScope.isActive) {
+            BitmapUtils.safeRecycle(bitmap)
             return
         }
         if (!processing.compareAndSet(false, true)) {
@@ -197,6 +201,10 @@ class OcrViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * Single-slot queue: a newer still replaces (and recycles) an older one that is still
+     * waiting, which is the right behaviour for a scanner (the newest photo wins).
+     */
     private fun queueStillImage(bitmap: Bitmap) {
         synchronized(pendingLock) {
             pendingStill?.let { BitmapUtils.safeRecycle(it) }
@@ -209,8 +217,17 @@ class OcrViewModel(application: Application) : AndroidViewModel(application) {
         processing.set(false)
         autoCaptureArmed = true
         _cameraState.update { it.copy(statusText = statusIdleOrMissing()) }
-        val queued = synchronized(pendingLock) { pendingStill.also { pendingStill = null } }
-        if (queued != null && !released) onStillImage(queued)
+        drainPendingStill()
+    }
+
+    /** Starts the queued still, or recycles it when the ViewModel is already cleared. */
+    private fun drainPendingStill() {
+        val queued = synchronized(pendingLock) { pendingStill.also { pendingStill = null } } ?: return
+        if (released) {
+            BitmapUtils.safeRecycle(queued)
+        } else {
+            onStillImage(queued)
+        }
     }
 
     // ---------------------------------------------------------------- realtime frames
@@ -254,8 +271,7 @@ class OcrViewModel(application: Application) : AndroidViewModel(application) {
     /** Frees the single-flight guard and starts a still that was queued meanwhile. */
     private fun releaseFrameGuard() {
         processing.set(false)
-        val queued = synchronized(pendingLock) { pendingStill.also { pendingStill = null } }
-        if (queued != null && !released) onStillImage(queued)
+        drainPendingStill()
     }
 
     private fun handleRealtimeResult(result: OcrResult) {
