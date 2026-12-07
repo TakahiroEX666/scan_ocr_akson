@@ -224,7 +224,7 @@ class CameraFragment : Fragment(R.layout.fragment_camera) {
             .setResolutionStrategy(
                 ResolutionStrategy(
                     Size(ANALYSIS_WIDTH, ANALYSIS_HEIGHT),
-                    ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
+                    ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER,
                 ),
             )
             .build()
@@ -333,8 +333,19 @@ class CameraFragment : Fragment(R.layout.fragment_camera) {
 
     private inner class OcrFrameAnalyzer : ImageAnalysis.Analyzer {
 
+        private var frameCounter = 0
+
         override fun analyze(image: ImageProxy) {
             try {
+                // Log the real stream size/rotation: OCR tuning depends on it and CameraX is
+                // free to pick a different size than the one requested.
+                if (frameCounter++ % FRAME_LOG_INTERVAL == 0) {
+                    Log.d(
+                        TAG,
+                        "analysis ${image.width}x${image.height} rot=${image.imageInfo.rotationDegrees} format=${image.format}",
+                    )
+                }
+
                 // Cheap guards first: skip conversion entirely for a dropped frame.
                 if (!viewModel.canAcceptFrame()) return
 
@@ -359,8 +370,17 @@ class CameraFragment : Fragment(R.layout.fragment_camera) {
     private companion object {
         private const val TAG = "CameraFragment"
 
-        /** Analysis resolution cap recommended by agent.md (1280x720 or lower). */
-        const val ANALYSIS_WIDTH = 1280
-        const val ANALYSIS_HEIGHT = 720
+        /**
+         * Upper bound for the analysis stream; CameraX picks the closest supported size at or
+         * below it, so 720p-only devices still work.
+         *
+         * 720p was too small for Thai text in testing: a full page gave ~14 px high lines and
+         * ML Kit's Latin detector returned no boxes at all. 4:3 ~1.9 MP gives ~23 px lines and
+         * the recognition threshold drops noticeably. Frames are still throttled to ~3 fps.
+         */
+        const val ANALYSIS_WIDTH = 1600
+        const val ANALYSIS_HEIGHT = 1200
+
+        private const val FRAME_LOG_INTERVAL = 30
     }
 }
