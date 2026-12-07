@@ -47,12 +47,11 @@ object BitmapLoader {
     }
 
     private fun calculateInSampleSize(width: Int, height: Int, maxDimension: Int): Int {
+        val longest = maxOf(width, height)
         var sampleSize = 1
-        var longest = maxOf(width, height)
-        while (longest / sampleSize > maxDimension * 2) {
+        // Stop at ~2x the target: the remaining difference is handled by BitmapUtils.scaleDown.
+        while (longest / sampleSize > maxDimension * 2 && sampleSize < 32) {
             sampleSize *= 2
-            longest = maxOf(width, height)
-            if (sampleSize > 32) break
         }
         return sampleSize
     }
