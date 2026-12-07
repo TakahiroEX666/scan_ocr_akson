@@ -1,0 +1,23 @@
+# Gradle / Android
+.gradle/
+build/
+app/build/
+local.properties
+captures/
+.externalNativeBuild/
+.cxx/
+
+# IDE
+.idea/
+*.iml
+.DS_Store
+
+# Model weights: never commit them, they are supplied by the user at runtime
+# (see docs/MODELS.md). Only the sample charset placeholder is tracked.
+app/src/main/assets/*.onnx
+app/src/main/assets/rec_charset.json
+*.onnx
+
+# CI output
+*.apk
+*.aab
