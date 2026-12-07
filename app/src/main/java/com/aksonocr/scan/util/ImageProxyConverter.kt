@@ -57,8 +57,8 @@ object ImageProxyConverter {
     fun toJpegBitmap(image: ImageProxy): Bitmap? {
         return try {
             val buffer = image.planes.firstOrNull()?.buffer ?: return null
-            val bytes = ByteArray(buffer.remaining())
             buffer.rewind()
+            val bytes = ByteArray(buffer.remaining())
             buffer.get(bytes)
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
         } catch (error: Throwable) {
