@@ -78,19 +78,20 @@ class AksonRecognitionEngine(
         inputName = metadata.inputName
         outputName = metadata.outputName
         inputShape = metadata.inputShape
-        try {
-            preprocessor = LinePreprocessor(
+        val prepared = try {
+            LinePreprocessor(
                 inputHeight = metadata.height,
                 channels = metadata.channels,
                 maxInputWidth = metadata.maxWidth,
                 fixedTensorWidth = metadata.fixedWidth,
-            )
-            decoder = decoderFactory(charset, blankIndex)
+            ) to decoderFactory(charset, blankIndex)
         } catch (error: Throwable) {
             runCatching { session.close() }
             runCatching { sessionOptions.close() }
             throw error
         }
+        preprocessor = prepared.first
+        decoder = prepared.second
 
         info = buildString {
             append("rec.onnx input=").append(inputName)
