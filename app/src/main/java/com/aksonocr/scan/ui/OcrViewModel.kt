@@ -275,7 +275,7 @@ class OcrViewModel(application: Application) : AndroidViewModel(application) {
         }
         lastFrameAt = now
 
-        viewModelScope.launch {
+        val job = viewModelScope.launch {
             try {
                 val mode = _cameraState.value.mode
                 // Realtime frames get the visible guide ROI + upscale before ML Kit; stills do not.
@@ -296,6 +296,11 @@ class OcrViewModel(application: Application) : AndroidViewModel(application) {
                 BitmapUtils.safeRecycle(bitmap)
                 releaseFrameGuard()
             }
+        }
+        // The scope was cancelled between the check above and launch(): body never ran.
+        if (!job.isActive) {
+            BitmapUtils.safeRecycle(bitmap)
+            processing.set(false)
         }
     }
 
