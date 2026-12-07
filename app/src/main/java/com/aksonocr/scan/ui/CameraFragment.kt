@@ -129,6 +129,7 @@ class CameraFragment : Fragment(R.layout.fragment_camera) {
         imageCapture = null
         camera = null
         cameraStarted = false
+        capturing = false
         if (::cameraExecutor.isInitialized) cameraExecutor.shutdown()
         _binding = null
     }
@@ -172,7 +173,7 @@ class CameraFragment : Fragment(R.layout.fragment_camera) {
 
     private fun handleEvent(event: UiEvent) {
         when (event) {
-            is UiEvent.AutoCapture -> captureStill()
+            is UiEvent.AutoCapture -> if (viewModel.cameraState.value.modelReady) captureStill()
             is UiEvent.OpenResult -> (activity as? com.aksonocr.scan.MainActivity)?.showResult()
             is UiEvent.Message -> toast(event.text)
         }
@@ -280,43 +281,52 @@ class CameraFragment : Fragment(R.layout.fragment_camera) {
         capturing = true
         _binding?.buttonCapture?.isEnabled = false
 
-        capture.takePicture(
-            cameraExecutor,
-            object : ImageCapture.OnImageCapturedCallback() {
-                override fun onCaptureSuccess(image: ImageProxy) {
-                    try {
-                        var bitmap = ImageProxyConverter.toBitmap(image)
-                        if (bitmap == null) {
-                            viewModel.onCaptureFailed()
-                            return
+        try {
+            capture.takePicture(
+                cameraExecutor,
+                object : ImageCapture.OnImageCapturedCallback() {
+                    override fun onCaptureSuccess(image: ImageProxy) {
+                        try {
+                            var bitmap = ImageProxyConverter.toBitmap(image)
+                            if (bitmap == null) {
+                                viewModel.onCaptureFailed()
+                                return
+                            }
+                            val rotated = BitmapUtils.rotate(bitmap, image.imageInfo.rotationDegrees)
+                            if (rotated !== bitmap) {
+                                bitmap.recycle()
+                                bitmap = rotated
+                            }
+                            val scaled = BitmapUtils.scaleDown(bitmap, BitmapLoader.DEFAULT_MAX_DIMENSION)
+                            if (scaled !== bitmap) bitmap.recycle()
+                            viewModel.onStillImage(scaled)
+                        } finally {
+                            image.close()
+                            enableCaptureButton()
                         }
-                        val rotated = BitmapUtils.rotate(bitmap, image.imageInfo.rotationDegrees)
-                        if (rotated !== bitmap) {
-                            bitmap.recycle()
-                            bitmap = rotated
-                        }
-                        val scaled = BitmapUtils.scaleDown(bitmap, BitmapLoader.DEFAULT_MAX_DIMENSION)
-                        if (scaled !== bitmap) bitmap.recycle()
-                        viewModel.onStillImage(scaled)
-                    } finally {
-                        image.close()
+                    }
+
+                    override fun onError(exception: ImageCaptureException) {
+                        Log.e(TAG, "takePicture ล้มเหลว", exception)
+                        viewModel.onCaptureFailed()
                         enableCaptureButton()
                     }
-                }
-
-                override fun onError(exception: ImageCaptureException) {
-                    Log.e(TAG, "takePicture ล้มเหลว", exception)
-                    viewModel.onCaptureFailed()
-                    enableCaptureButton()
-                }
-            },
-        )
+                },
+            )
+        } catch (error: Throwable) {
+            // takePicture can throw synchronously (use case unbound); never leave the flag set.
+            Log.e(TAG, "เริ่มการถ่ายภาพล้มเหลว", error)
+            enableCaptureButton()
+            viewModel.onCaptureFailed()
+        }
     }
 
     private fun enableCaptureButton() {
         capturing = false
         val binding = _binding ?: return
-        binding.buttonCapture.post { binding.buttonCapture.isEnabled = true }
+        binding.buttonCapture.post {
+            binding.buttonCapture.isEnabled = viewModel.cameraState.value.modelReady
+        }
     }
 
     // ---------------------------------------------------------------- analyzer
