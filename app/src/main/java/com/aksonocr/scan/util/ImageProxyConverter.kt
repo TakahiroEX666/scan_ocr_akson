@@ -22,7 +22,7 @@ object ImageProxyConverter {
      * bad frame can never crash the analyzer.
      */
     fun toRgbaBitmap(image: ImageProxy): Bitmap? {
-        var bitmap: Bitmap? = null
+        var allocated: Bitmap? = null
         return try {
             val plane = image.planes.firstOrNull() ?: return null
             val buffer = plane.buffer
@@ -32,21 +32,22 @@ object ImageProxyConverter {
             if (rowPadding < 0) return null
 
             val paddedWidth = image.width + rowPadding / pixelStride
-            bitmap = Bitmap.createBitmap(paddedWidth, image.height, Bitmap.Config.ARGB_8888)
+            val padded = Bitmap.createBitmap(paddedWidth, image.height, Bitmap.Config.ARGB_8888)
+            allocated = padded
             buffer.rewind()
-            bitmap.copyPixelsFromBuffer(buffer)
+            padded.copyPixelsFromBuffer(buffer)
 
             if (paddedWidth == image.width) {
-                bitmap
+                padded
             } else {
-                val cropped = Bitmap.createBitmap(bitmap, 0, 0, image.width, image.height)
-                bitmap.recycle()
-                bitmap = cropped
+                val cropped = Bitmap.createBitmap(padded, 0, 0, image.width, image.height)
+                padded.recycle()
+                allocated = cropped
                 cropped
             }
         } catch (error: Throwable) {
             // Never leak the intermediate frame on a malformed plane.
-            BitmapUtils.safeRecycle(bitmap)
+            BitmapUtils.safeRecycle(allocated)
             Log.w(TAG, "แปลง RGBA frame ล้มเหลว", error)
             null
         }
