@@ -169,22 +169,27 @@ class OcrViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         viewModelScope.launch {
-            _cameraState.update { it.copy(statusText = getString(R.string.status_reading)) }
-            val bitmap = try {
-                withContext(Dispatchers.IO) { BitmapLoader.load(getApplication(), uri) }
+            var loaded: Bitmap? = null
+            try {
+                _cameraState.update { it.copy(statusText = getString(R.string.status_reading)) }
+                loaded = withContext(Dispatchers.IO) { BitmapLoader.load(getApplication(), uri) }
+                val bitmap = loaded
+                if (bitmap == null) {
+                    _events.tryEmit(UiEvent.Message(getString(R.string.status_image_failed)))
+                    _cameraState.update { it.copy(statusText = statusIdleOrMissing()) }
+                    return@launch
+                }
+                // Queues behind a running realtime pass instead of silently dropping the image.
+                onStillImage(bitmap)
+                loaded = null // ownership moved to onStillImage
             } catch (cancelled: CancellationException) {
+                BitmapUtils.safeRecycle(loaded)
                 throw cancelled
             } catch (error: Exception) {
+                BitmapUtils.safeRecycle(loaded)
                 Log.w(TAG, "โหลดภาพจากแกลเลอรีล้มเหลว", error)
-                null
-            }
-            if (bitmap == null) {
                 _events.tryEmit(UiEvent.Message(getString(R.string.status_image_failed)))
-                _cameraState.update { it.copy(statusText = statusIdleOrMissing()) }
-                return@launch
             }
-            // Queues behind a running realtime pass instead of silently dropping the image.
-            onStillImage(bitmap)
         }
     }
 
@@ -203,7 +208,7 @@ class OcrViewModel(application: Application) : AndroidViewModel(application) {
             queueStillImage(bitmap)
             return
         }
-        viewModelScope.launch {
+        val job = viewModelScope.launch {
             try {
                 processStill(bitmap)
             } catch (cancelled: CancellationException) {
@@ -212,6 +217,11 @@ class OcrViewModel(application: Application) : AndroidViewModel(application) {
             } finally {
                 finishStillProcessing()
             }
+        }
+        // The scope was cancelled between the check above and launch(): body never ran.
+        if (!job.isActive) {
+            BitmapUtils.safeRecycle(bitmap)
+            processing.set(false)
         }
     }
 
