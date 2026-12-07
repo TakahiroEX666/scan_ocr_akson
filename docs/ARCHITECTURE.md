@@ -8,7 +8,7 @@ CameraX ImageAnalysis (RGBA_8888, bound 1600x1200, KEEP_ONLY_LATEST)
         ▼
    upright Bitmap ──────────────────────────────────────────────┐
         │                                                       │
-        │  (realtime) centred guide ROI 86 % + upscale → ~1600 px │  (ภาพนิ่ง: BitmapLoader
+        │  (realtime) ROI 86 % ของพื้นที่ที่เห็นจริง + upscale      │  (ภาพนิ่ง: BitmapLoader
         │  ML Kit Text Recognition v2 (DEFAULT_OPTIONS)          │   + EXIF orientation)
         │  InputImage.fromBitmap(detectionInput, 0)              │
         ▼                                                       │
@@ -142,7 +142,7 @@ val engine = AksonRecognitionEngine(
 
 | จุด | แอปอ้างอิง | โปรเจกต์นี้ (หลังปรับ) |
 |---|---|---|
-| ขนาดภาพเข้า ML Kit | ภาพที่ย่อให้ ≤1400 px และตัวอักษรกินเกือบเต็มภาพ | crop ROI 86 % กลางภาพ (A4 portrait / บัตร 1.586:1) + upscale ให้กว้าง ~1600 px |
+| ขนาดภาพเข้า ML Kit | ภาพที่ย่อให้ ≤1400 px และตัวอักษรกินเกือบเต็มภาพ | ROI 86 % ของพื้นที่ที่เห็นใน preview (ชดเชย `fillCenter`) + upscale ให้กว้าง ~1600 px |
 | Padding ก่อน rec | บน 25 % / ล่าง 20 % / ข้าง 15 % ของ **ความสูง** box, box สูงขั้นต่ำ 12 px | `paddedForRecognition()` ใช้ค่าเดียวกัน |
 | กรอบเอกสาร | – | A4 **portrait** (`height = 1.414 × width`) ทั้งใน overlay และ ROI |
 | ความกว้างสูงสุดของ tensor | 1600 | 1600 |
@@ -153,6 +153,10 @@ val engine = AksonRecognitionEngine(
 ข้อความบนเอกสารเหลือสูง ~14 px และ ML Kit คืน 0 box ทั้งที่ภาพนิ่ง crop เดียวกันอ่านได้
 จึงขยับเป็น bound `1600x1200` (CameraX เลือกขนาดที่ใกล้ที่สุดที่ไม่เกินให้เอง) และยังคง
 throttle ~3 fps + `KEEP_ONLY_LATEST` ตามเดิม
+
+ROI คำนวณจาก *พื้นที่ที่ผู้ใช้เห็นจริง*: `PreviewView` เป็น `fillCenter` (centre-crop) จึงส่ง
+`viewAspect = view.width / view.height` จาก fragment เข้า repository แล้ว intersect กับ frame
+ก่อนคำนวณกรอบ 86 % — ทำให้กรอบที่เห็นกับพื้นที่ที่ตรวจจับตรงกันและตัวอักษรใหญ่ที่สุดเท่าที่ทำได้
 
 ## 9. ข้อตกลงเรื่อง ML Kit
 
