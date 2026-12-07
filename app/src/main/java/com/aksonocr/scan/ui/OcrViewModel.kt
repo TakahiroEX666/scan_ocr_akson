@@ -70,6 +70,10 @@ class OcrViewModel(application: Application) : AndroidViewModel(application) {
     private var consecutiveValidIdFrames = 0
     private var autoCaptureArmed = true
 
+    /** PreviewView width / height, so the detection ROI matches what the user sees. */
+    @Volatile
+    private var previewAspect = 0f
+
     /** True after [onCleared]; nothing may touch the repository or the bitmaps afterwards. */
     @Volatile
     private var released = false
@@ -132,6 +136,11 @@ class OcrViewModel(application: Application) : AndroidViewModel(application) {
         consecutiveValidIdFrames = 0
         autoCaptureArmed = true
         _cameraState.update { it.copy(mode = mode, liveHint = "") }
+    }
+
+    /** Called by the camera screen whenever the preview is laid out. */
+    fun setPreviewAspect(aspect: Float) {
+        if (aspect in 0.05f..20f) previewAspect = aspect
     }
 
     /** Called when the camera fragment comes back to the foreground. */
@@ -259,12 +268,13 @@ class OcrViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 val mode = _cameraState.value.mode
-                // Realtime frames get the guide-area ROI + upscale before ML Kit; stills do not.
+                // Realtime frames get the visible guide ROI + upscale before ML Kit; stills do not.
                 val result = ocrRepository.recognize(
                     bitmap = bitmap,
                     mode = mode,
                     upsideDownCheck = false,
                     useRoi = true,
+                    viewAspect = previewAspect,
                 )
                 handleRealtimeResult(result)
             } catch (cancelled: CancellationException) {
@@ -325,10 +335,7 @@ class OcrViewModel(application: Application) : AndroidViewModel(application) {
                     autoCaptureArmed = false
                     consecutiveValidIdFrames = 0
                     _cameraState.update {
-                        it.copy(
-                            autoCaptureArmed = false,
-                            statusText = getString(R.string.status_auto_capture),
-                        )
+                        it.copy(statusText = getString(R.string.status_auto_capture))
                     }
                     _events.tryEmit(UiEvent.AutoCapture)
                 }
