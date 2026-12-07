@@ -1,0 +1,153 @@
+package com.aksonocr.scan.domain.parser
+
+import com.aksonocr.scan.domain.IdCardInfo
+
+/**
+ * Extracts Thai ID-card fields from the **AksonOCR** transcript.
+ *
+ * The parser is intentionally regex/heuristic based and framework free:
+ * * citizen id: `\d[\s-]?\d{4}[\s-]?\d{5}[\s-]?\d{2}[\s-]?\d` (+ a fallback that removes
+ *   the spaces OCR likes to insert between every digit), then Mod-11 validation
+ * * name: searches for นาย / นาง / นางสาว / ด.ช. / ด.ญ. and keeps the remainder of that line
+ * * birth date: delegated to [ThaiDateParser]
+ * * address: everything after `ที่อยู่` until a stop keyword or a blank line
+ *
+ * Every field that cannot be found is reported in [IdCardInfo.issues] so the UI can
+ * flag the record as `needsReview`.
+ */
+object ThaiIdCardParser {
+
+    private const val ADDRESS_LABEL = "ที่อยู่"
+
+    /** agent.md mandated pattern (13 digits with optional separators). */
+    private val idNumberRegex = Regex("""\d[\s-]?\d{4}[\s-]?\d{5}[\s-]?\d{2}[\s-]?\d""")
+
+    /** Fallback: OCR that space-separates every digit, after collapsing digit gaps. */
+    private val compactIdRegex = Regex("""\d{13}""")
+    private val digitGapRegex = Regex("""(?<=\d)[\s\u00A0-]+(?=\d)""")
+
+    private val prefixRegex = Regex("""(ด\.ช\.|ด\.ญ\.|เด็กชาย|เด็กหญิง|นางสาว|นาง|นาย)""")
+
+    private val nameNoise = listOf(
+        "ชื่อตัวและชื่อสกุล", "ชื่อตัวและชื่อสกุลเดิม", "ชื่อตัว", "ชื่อสกุลเดิม",
+        "ชื่อสกุล", "ชื่อ-สกุล", "ชื่อ", "NAME", "Name",
+    )
+
+    private val addressStopKeywords = listOf(
+        "ศาสนา", "วันออกบัตร", "วันหมดอายุ", "วันที่ออกบัตร", "วันที่หมดอายุ",
+        "เกิดวันที่", "เลขประจำตัว", "ชื่อตัว", "ชื่อ-สกุล", "ที่อยู่",
+    )
+
+    /**
+     * @param rawText the full OCR transcript (lines joined with `\n`).
+     */
+    fun parse(rawText: String): IdCardInfo {
+        val lines = rawText
+            .split('\n', '\r')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+
+        val id = extractCitizenId(rawText)
+        val (prefix, fullName) = extractName(lines)
+        val birthDate = ThaiDateParser.parse(rawText)
+        val address = extractAddress(lines)
+
+        val issues = mutableListOf<String>()
+        if (id.first == null) {
+            issues += "ไม่พบเลขประจำตัวประชาชน"
+        } else if (!id.second) {
+            issues += "checksum ของเลขบัตรไม่ถูกต้อง"
+        }
+        if (fullName == null) issues += "ไม่พบชื่อ – นามสกุล"
+        if (birthDate == null) issues += "ไม่พบวันเกิด"
+        if (address == null) issues += "ไม่พบที่อยู่"
+
+        return IdCardInfo(
+            citizenId = id.first?.let { ThaiIdChecksum.format(it) },
+            checksumValid = id.second,
+            prefix = prefix,
+            fullName = fullName,
+            birthDate = birthDate?.toThaiDisplay(),
+            birthDateIso = birthDate?.toIso(),
+            address = address,
+            issues = issues,
+        )
+    }
+
+    /** @return digits-only citizen id (or null) and whether the checksum passed. */
+    private fun extractCitizenId(rawText: String): Pair<String?, Boolean> {
+        val candidates = LinkedHashSet<String>()
+
+        idNumberRegex.findAll(rawText).forEach { match ->
+            val digits = ThaiIdChecksum.normalize(match.value)
+            if (digits.length == 13) candidates += digits
+        }
+
+        if (candidates.none { ThaiIdChecksum.isValid(it) }) {
+            val collapsed = rawText.replace(digitGapRegex, "")
+            compactIdRegex.findAll(collapsed).forEach { candidates += it.value }
+        }
+
+        if (candidates.isEmpty()) return null to false
+
+        val valid = candidates.firstOrNull { ThaiIdChecksum.isValid(it) }
+        return (valid ?: candidates.first()) to (valid != null)
+    }
+
+    /**
+     * @return (prefix, name-without-prefix). Both null when no name line is found.
+     */
+    private fun extractName(lines: List<String>): Pair<String?, String?> {
+        for ((index, line) in lines.withIndex()) {
+            val match = prefixRegex.find(line) ?: continue
+            if (line.contains(ADDRESS_LABEL)) continue
+
+            val prefix = match.value
+            val remainder = cleanName(line.substring(match.range.last + 1))
+            if (remainder.length >= 2) return prefix to remainder
+
+            // The name is often on the following line: `ชื่อตัวและชื่อสกุล` \n `นายสมชาย ใจดี`
+            val next = lines.getOrNull(index + 1)?.let { cleanName(it) }.orEmpty()
+            if (next.length >= 2 && next.none { it.isDigit() }) return prefix to next
+        }
+        return null to null
+    }
+
+    private fun cleanName(raw: String): String {
+        var value = raw
+        for (noise in nameNoise) {
+            value = value.replace(noise, " ")
+        }
+        value = value
+            .replace(Regex("""[\s:：]+"""), " ")
+            .replace(Regex("""^[-.,]+|[-.,]+$"""), "")
+            .trim()
+        // Drop column labels / stray digits that follow the name on the same line.
+        val firstDigit = value.indexOfFirst { it.isDigit() }
+        if (firstDigit > 0) value = value.substring(0, firstDigit).trim()
+        return value.replace(Regex("""\s{2,}"""), " ")
+    }
+
+    private fun extractAddress(lines: List<String>): String? {
+        val labelIndex = lines.indexOfFirst { it.contains(ADDRESS_LABEL) }
+        if (labelIndex < 0) return null
+
+        val builder = StringBuilder()
+        val firstLine = lines[labelIndex].substringAfter(ADDRESS_LABEL)
+            .trim()
+            .trim(':', '：', '-')
+            .trim()
+        if (firstLine.isNotEmpty()) builder.append(firstLine)
+
+        for (index in labelIndex + 1 until lines.size) {
+            val line = lines[index].trim()
+            if (line.isEmpty()) break
+            if (addressStopKeywords.any { line.contains(it) }) break
+            if (builder.isNotEmpty()) builder.append(' ')
+            builder.append(line)
+        }
+
+        val address = builder.toString().trim()
+        return address.ifEmpty { null }
+    }
+}
