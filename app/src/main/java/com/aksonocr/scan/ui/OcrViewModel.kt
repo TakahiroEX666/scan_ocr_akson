@@ -30,6 +30,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -254,7 +255,13 @@ class OcrViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 val mode = _cameraState.value.mode
-                val result = ocrRepository.recognize(bitmap, mode, upsideDownCheck = false)
+                // Realtime frames get the guide-area ROI + upscale before ML Kit; stills do not.
+                val result = ocrRepository.recognize(
+                    bitmap = bitmap,
+                    mode = mode,
+                    upsideDownCheck = false,
+                    useRoi = true,
+                )
                 handleRealtimeResult(result)
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -277,7 +284,11 @@ class OcrViewModel(application: Application) : AndroidViewModel(application) {
     private fun handleRealtimeResult(result: OcrResult) {
         if (result.isEmpty) {
             _cameraState.update {
-                it.copy(liveText = "", liveHint = "", statusText = getString(R.string.status_frames_none))
+                it.copy(
+                    liveText = "",
+                    liveHint = "ตรวจไม่พบบรรทัดข้อความ — ลองขยับให้ใกล้ขึ้น/ลดแสงสะท้อน",
+                    statusText = getString(R.string.status_frames_none),
+                )
             }
             consecutiveValidIdFrames = 0
             return
@@ -285,10 +296,16 @@ class OcrViewModel(application: Application) : AndroidViewModel(application) {
 
         if (result.mode == ScanMode.ID_CARD) {
             val info = ThaiIdCardParser.parse(result.text)
-            val hint = when {
-                info.citizenId == null -> "ยังไม่พบเลขบัตร"
-                info.checksumValid -> "เลขบัตรถูกต้อง: ${info.citizenId}"
-                else -> "checksum ไม่ผ่าน: ${info.citizenId}"
+            val hint = buildString {
+                append("พบ ").append(result.lines.size).append(" บรรทัด • ")
+                when {
+                    info.citizenId == null -> append("ยังไม่พบเลขบัตร")
+                    info.checksumValid -> append("เลขบัตรถูกต้อง: ").append(info.citizenId)
+                    else -> append("checksum ไม่ผ่าน: ").append(info.citizenId)
+                }
+                if (result.lowConfidence) {
+                    append(" • conf ").append(String.format(Locale.US, "%.2f", result.averageConfidence))
+                }
             }
             _cameraState.update {
                 it.copy(
@@ -318,7 +335,8 @@ class OcrViewModel(application: Application) : AndroidViewModel(application) {
             _cameraState.update {
                 it.copy(
                     liveText = result.text.take(MAX_LIVE_TEXT_LENGTH),
-                    liveHint = "ความมั่นใจเฉลี่ย ${"%.2f".format(result.averageConfidence)}",
+                    liveHint = "พบ ${result.lines.size} บรรทัด • conf " +
+                        String.format(Locale.US, "%.2f", result.averageConfidence),
                     statusText = getString(R.string.status_scanning),
                 )
             }
