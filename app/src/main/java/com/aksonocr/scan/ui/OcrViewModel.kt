@@ -1,0 +1,366 @@
+package com.aksonocr.scan.ui
+
+import android.app.Application
+import android.graphics.Bitmap
+import android.net.Uri
+import android.os.SystemClock
+import android.util.Log
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.aksonocr.scan.R
+import com.aksonocr.scan.data.OcrRepository
+import com.aksonocr.scan.data.model.ModelRepository
+import com.aksonocr.scan.domain.OcrResult
+import com.aksonocr.scan.domain.ScanMode
+import com.aksonocr.scan.domain.parser.ThaiIdCardParser
+import com.aksonocr.scan.domain.parser.ThaiIdChecksum
+import com.aksonocr.scan.util.BitmapLoader
+import com.aksonocr.scan.util.BitmapUtils
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Drives the whole OCR flow:
+ *
+ * * throttle + single-flight guard for realtime frames
+ * * auto-capture when the ID checksum passes on consecutive frames
+ * * still image / gallery processing
+ * * model import through SAF
+ *
+ * Heavy work always runs inside [OcrRepository], which switches to `Dispatchers.Default`,
+ * so this class only touches cheap UI state.
+ */
+class OcrViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val modelRepository = ModelRepository(application)
+    private val ocrRepository = OcrRepository(modelRepository)
+
+    private val _cameraState = MutableStateFlow(CameraUiState())
+    val cameraState: StateFlow<CameraUiState> = _cameraState.asStateFlow()
+
+    private val _resultState = MutableStateFlow(ResultUiState())
+    val resultState: StateFlow<ResultUiState> = _resultState.asStateFlow()
+
+    private val _events = MutableSharedFlow<UiEvent>(
+        replay = 0,
+        extraBufferCapacity = 8,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    val events: SharedFlow<UiEvent> = _events.asSharedFlow()
+
+    /** Single-flight guard: never run two pipeline passes at once. */
+    private val processing = AtomicBoolean(false)
+
+    /** Camera frames arrive on a single executor thread, so plain fields are enough. */
+    private var lastFrameAt = 0L
+    private var consecutiveValidIdFrames = 0
+    private var autoCaptureArmed = true
+
+    init {
+        _cameraState.update { it.copy(statusText = getString(R.string.status_loading_model)) }
+        refreshModelStatus()
+    }
+
+    // ---------------------------------------------------------------- model files
+
+    fun refreshModelStatus() {
+        viewModelScope.launch {
+            val status = withContext(Dispatchers.IO) { modelRepository.status() }
+            _cameraState.update {
+                it.copy(
+                    modelReady = status.ready,
+                    modelDirectory = status.directory.absolutePath,
+                    statusText = if (status.ready) {
+                        getString(R.string.status_model_ready)
+                    } else {
+                        getString(R.string.status_model_missing)
+                    },
+                )
+            }
+        }
+    }
+
+    fun importModels(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) { modelRepository.import(uris) }
+            when (result) {
+                is ModelRepository.ImportResult.Success -> {
+                    // Drop the old session so the next scan uses the freshly imported model.
+                    withContext(Dispatchers.Default) { ocrRepository.releaseEngine() }
+                    refreshModelStatus()
+                    _events.tryEmit(
+                        UiEvent.Message(
+                            getString(R.string.import_success) + " (" + result.imported.joinToString() + ")",
+                        ),
+                    )
+                }
+
+                is ModelRepository.ImportResult.Failure -> _events.tryEmit(
+                    UiEvent.Message(getString(R.string.import_failed) + ": " + result.message),
+                )
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- user actions
+
+    fun setMode(mode: ScanMode) {
+        if (_cameraState.value.mode == mode) return
+        consecutiveValidIdFrames = 0
+        autoCaptureArmed = true
+        _cameraState.update { it.copy(mode = mode, liveHint = "") }
+    }
+
+    /** Called when the camera fragment comes back to the foreground. */
+    fun onCameraResumed() {
+        consecutiveValidIdFrames = 0
+        autoCaptureArmed = true
+        _cameraState.update { it.copy(statusText = statusIdleOrMissing(), liveHint = "") }
+    }
+
+    fun onCaptureFailed() {
+        consecutiveValidIdFrames = 0
+        autoCaptureArmed = true
+        _events.tryEmit(UiEvent.Message(getString(R.string.status_capture_failed)))
+    }
+
+    /** Cheap pre-check used by the analyzer before converting a frame. */
+    fun canAcceptFrame(): Boolean = _cameraState.value.modelReady && !processing.get()
+
+    fun onGalleryImage(uri: Uri) {
+        if (!_cameraState.value.modelReady) {
+            _events.tryEmit(UiEvent.Message(getString(R.string.status_model_missing)))
+            return
+        }
+        if (!processing.compareAndSet(false, true)) return
+        viewModelScope.launch {
+            try {
+                _cameraState.update { it.copy(statusText = getString(R.string.status_reading)) }
+                val bitmap = withContext(Dispatchers.IO) { BitmapLoader.load(getApplication(), uri) }
+                if (bitmap == null) {
+                    _events.tryEmit(UiEvent.Message(getString(R.string.status_image_failed)))
+                    return@launch
+                }
+                processStill(bitmap)
+            } finally {
+                processing.set(false)
+                autoCaptureArmed = true
+                _cameraState.update { it.copy(statusText = statusIdleOrMissing()) }
+            }
+        }
+    }
+
+    /** Feeds a still capture (from [com.aksonocr.scan.ui.CameraFragment]) into the pipeline. */
+    fun onStillImage(bitmap: Bitmap) {
+        if (!_cameraState.value.modelReady) {
+            BitmapUtils.safeRecycle(bitmap)
+            _events.tryEmit(UiEvent.Message(getString(R.string.status_model_missing)))
+            return
+        }
+        if (!processing.compareAndSet(false, true)) {
+            BitmapUtils.safeRecycle(bitmap)
+            return
+        }
+        viewModelScope.launch {
+            try {
+                processStill(bitmap)
+            } finally {
+                processing.set(false)
+                autoCaptureArmed = true
+                _cameraState.update { it.copy(statusText = statusIdleOrMissing()) }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- realtime frames
+
+    /**
+     * Called from the CameraX analyzer thread. The caller hands over ownership of [bitmap].
+     */
+    fun onCameraFrame(bitmap: Bitmap) {
+        if (!_cameraState.value.modelReady) {
+            BitmapUtils.safeRecycle(bitmap)
+            return
+        }
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastFrameAt < FRAME_INTERVAL_MS) {
+            BitmapUtils.safeRecycle(bitmap)
+            return
+        }
+        if (!processing.compareAndSet(false, true)) {
+            BitmapUtils.safeRecycle(bitmap)
+            return
+        }
+        lastFrameAt = now
+
+        viewModelScope.launch {
+            try {
+                val mode = _cameraState.value.mode
+                val result = ocrRepository.recognize(bitmap, mode, upsideDownCheck = false)
+                handleRealtimeResult(result)
+            } catch (error: Throwable) {
+                Log.w(TAG, "อ่านเฟรมกล้องล้มเหลว", error)
+                _events.tryEmit(UiEvent.Message(error.message ?: getString(R.string.status_frames_none)))
+            } finally {
+                BitmapUtils.safeRecycle(bitmap)
+                processing.set(false)
+            }
+        }
+    }
+
+    private fun handleRealtimeResult(result: OcrResult) {
+        if (result.isEmpty) {
+            _cameraState.update {
+                it.copy(liveText = "", liveHint = "", statusText = getString(R.string.status_frames_none))
+            }
+            consecutiveValidIdFrames = 0
+            return
+        }
+
+        if (result.mode == ScanMode.ID_CARD) {
+            val info = ThaiIdCardParser.parse(result.text)
+            val hint = when {
+                info.citizenId == null -> "ยังไม่พบเลขบัตร"
+                info.checksumValid -> "เลขบัตรถูกต้อง: ${info.citizenId}"
+                else -> "checksum ไม่ผ่าน: ${info.citizenId}"
+            }
+            _cameraState.update {
+                it.copy(
+                    liveText = result.text.take(MAX_LIVE_TEXT_LENGTH),
+                    liveHint = hint,
+                    statusText = getString(R.string.status_scanning),
+                )
+            }
+
+            if (info.citizenId != null && info.checksumValid) {
+                consecutiveValidIdFrames++
+                if (autoCaptureArmed && consecutiveValidIdFrames >= AUTO_CAPTURE_FRAMES) {
+                    autoCaptureArmed = false
+                    consecutiveValidIdFrames = 0
+                    _cameraState.update {
+                        it.copy(
+                            autoCaptureArmed = false,
+                            statusText = getString(R.string.status_auto_capture),
+                        )
+                    }
+                    _events.tryEmit(UiEvent.AutoCapture)
+                }
+            } else {
+                consecutiveValidIdFrames = 0
+            }
+        } else {
+            _cameraState.update {
+                it.copy(
+                    liveText = result.text.take(MAX_LIVE_TEXT_LENGTH),
+                    liveHint = "ความมั่นใจเฉลี่ย ${"%.2f".format(result.averageConfidence)}",
+                    statusText = getString(R.string.status_scanning),
+                )
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- still pipeline
+
+    private suspend fun processStill(bitmap: Bitmap) {
+        val mode = _cameraState.value.mode
+        _cameraState.update { it.copy(statusText = getString(R.string.status_reading)) }
+        try {
+            // Stills get the extra 180° check: cheap enough for a single image.
+            val result = ocrRepository.recognize(bitmap, mode, upsideDownCheck = true)
+            publishResult(result)
+        } catch (error: Throwable) {
+            Log.w(TAG, "อ่านภาพนิ่งล้มเหลว", error)
+            _events.tryEmit(
+                UiEvent.Message(
+                    getString(R.string.status_image_failed) + ": " + (error.message ?: ""),
+                ),
+            )
+        } finally {
+            BitmapUtils.safeRecycle(bitmap)
+        }
+    }
+
+    private fun publishResult(result: OcrResult) {
+        val info = if (result.mode == ScanMode.ID_CARD) ThaiIdCardParser.parse(result.text) else null
+        _resultState.value = ResultUiState(
+            mode = result.mode,
+            rawText = result.text,
+            citizenId = info?.citizenId,
+            prefix = info?.prefix,
+            fullName = info?.fullName,
+            birthDate = info?.birthDate,
+            birthDateIso = info?.birthDateIso,
+            address = info?.address,
+            checksumValid = info?.checksumValid ?: false,
+            issues = info?.issues ?: emptyList(),
+            averageConfidence = result.averageConfidence,
+            lowConfidence = result.lowConfidence,
+            durationMs = result.durationMs,
+            lineCount = result.lines.size,
+        )
+        _events.tryEmit(UiEvent.OpenResult)
+    }
+
+    // ---------------------------------------------------------------- result edits
+
+    fun isCitizenIdValid(raw: String): Boolean = ThaiIdChecksum.isValid(raw)
+
+    fun markConfirmed(
+        rawText: String,
+        citizenId: String,
+        fullName: String,
+        birthDate: String,
+        address: String,
+    ) {
+        _resultState.update {
+            it.copy(
+                rawText = rawText,
+                citizenId = citizenId.ifBlank { null },
+                fullName = fullName.ifBlank { null },
+                birthDate = birthDate.ifBlank { null },
+                address = address.ifBlank { null },
+                confirmed = true,
+                issues = emptyList(),
+            )
+        }
+    }
+
+    // ---------------------------------------------------------------- helpers
+
+    private fun statusIdleOrMissing(): String = if (_cameraState.value.modelReady) {
+        getString(R.string.status_idle)
+    } else {
+        getString(R.string.status_model_missing)
+    }
+
+    private fun getString(resId: Int, vararg args: Any): String =
+        getApplication<Application>().getString(resId, *args)
+
+    override fun onCleared() {
+        super.onCleared()
+        ocrRepository.close()
+    }
+
+    companion object {
+        private const val TAG = "OcrViewModel"
+
+        /** ~3 fps is plenty for a scanner and keeps the device cool. */
+        const val FRAME_INTERVAL_MS = 320L
+
+        /** Consecutive frames with a valid ID before auto-capture fires. */
+        const val AUTO_CAPTURE_FRAMES = 3
+
+        private const val MAX_LIVE_TEXT_LENGTH = 600
+    }
+}
