@@ -38,6 +38,7 @@ class LinePreprocessor(
     init {
         require(widthBucket > 0) { "widthBucket ต้องมากกว่า 0" }
         require(maxInputWidth >= minInputWidth) { "maxInputWidth ต้องไม่น้อยกว่า minInputWidth" }
+        require(channels == 1 || channels >= 3) { "channels ต้องเป็น 1 หรือ 3 ขึ้นไป (ได้ $channels)" }
         require(fixedTensorWidth == null || fixedTensorWidth >= minInputWidth) {
             "fixedTensorWidth ต้องไม่น้อยกว่า minInputWidth"
         }
