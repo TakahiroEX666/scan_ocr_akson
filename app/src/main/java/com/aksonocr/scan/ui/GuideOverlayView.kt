@@ -58,7 +58,12 @@ class GuideOverlayView @JvmOverloads constructor(
     private fun updateFrame(width: Int, height: Int) {
         if (width <= 0 || height <= 0) return
         val frameWidth = width * FRAME_WIDTH_RATIO
-        val frameHeight = frameWidth / if (mode == ScanMode.ID_CARD) ID_CARD_RATIO else A4_RATIO
+        val frameHeight = when (mode) {
+            // Card is landscape: 1.586 : 1 (width : height)
+            ScanMode.ID_CARD -> frameWidth / ID_CARD_RATIO
+            // A4 portrait: height = 1.414 x width
+            ScanMode.DOCUMENT -> frameWidth * A4_HEIGHT_RATIO
+        }
         val left = (width - frameWidth) / 2f
         val top = (height - frameHeight) / 2f - height * VERTICAL_OFFSET_RATIO
         frameRect.set(left, top, left + frameWidth, top + frameHeight)
@@ -108,7 +113,11 @@ class GuideOverlayView @JvmOverloads constructor(
         const val FRAME_WIDTH_RATIO = 0.86f
         const val VERTICAL_OFFSET_RATIO = 0.06f
         const val CORNER_LENGTH_RATIO = 0.12f
+
+        /** ISO/IEC 7810 ID-1: width / height. */
         const val ID_CARD_RATIO = 1.586f
-        const val A4_RATIO = 1.414f
+
+        /** A4 portrait: height / width. */
+        const val A4_HEIGHT_RATIO = 1.414f
     }
 }
