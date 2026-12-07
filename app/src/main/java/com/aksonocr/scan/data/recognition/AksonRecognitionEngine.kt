@@ -68,8 +68,10 @@ class AksonRecognitionEngine(
         val tensorInfo = session.inputInfo[inputName]?.tensorInfo
         inputShape = tensorInfo?.shape ?: DEFAULT_INPUT_SHAPE
 
-        val channels = inputShape.getOrNull(1)?.takeIf { it in 1..4 }?.toInt() ?: LinePreprocessor.DEFAULT_CHANNELS
-        val height = inputShape.getOrNull(2)?.takeIf { it in 8..256 }?.toInt() ?: LinePreprocessor.DEFAULT_INPUT_HEIGHT
+        val channels = inputShape.getOrNull(1)?.takeIf { it in 1L..4L }?.toInt()
+            ?: LinePreprocessor.DEFAULT_CHANNELS
+        val height = inputShape.getOrNull(2)?.takeIf { it in 8L..256L }?.toInt()
+            ?: LinePreprocessor.DEFAULT_INPUT_HEIGHT
         val maxWidth = inputShape.getOrNull(3)?.takeIf { it > 0 }?.toInt()
             ?: LinePreprocessor.DEFAULT_MAX_INPUT_WIDTH
 
