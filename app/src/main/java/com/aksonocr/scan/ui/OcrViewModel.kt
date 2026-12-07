@@ -16,6 +16,8 @@ import com.aksonocr.scan.domain.parser.ThaiIdCardParser
 import com.aksonocr.scan.domain.parser.ThaiIdChecksum
 import com.aksonocr.scan.util.BitmapLoader
 import com.aksonocr.scan.util.BitmapUtils
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -25,6 +27,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
@@ -65,6 +68,14 @@ class OcrViewModel(application: Application) : AndroidViewModel(application) {
     private var lastFrameAt = 0L
     private var consecutiveValidIdFrames = 0
     private var autoCaptureArmed = true
+
+    /** True after [onCleared]; nothing may touch the repository or the bitmaps afterwards. */
+    @Volatile
+    private var released = false
+
+    /** A still image taken while a realtime pass was running is kept here, not dropped. */
+    private val pendingLock = Any()
+    private var pendingStill: Bitmap? = null
 
     init {
         _cameraState.update { it.copy(statusText = getString(R.string.status_loading_model)) }
