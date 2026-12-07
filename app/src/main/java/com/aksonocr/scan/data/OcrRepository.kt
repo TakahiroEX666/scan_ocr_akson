@@ -19,6 +19,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.Closeable
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.ceil
 import kotlin.math.sqrt
 
@@ -27,7 +28,7 @@ import kotlin.math.sqrt
  *
  * ```
  * upright Bitmap
- *   -> (realtime) centred guide ROI + upscale so ML Kit sees big glyphs
+ *   -> (realtime) crop the visible guide area + upscale so ML Kit sees big glyphs
  *   -> MlKitTextDetector      (bounding boxes only)
  *   -> map boxes back to the full bitmap
  *   -> reading-order sort     (top->bottom, left->right per row)
@@ -36,13 +37,10 @@ import kotlin.math.sqrt
  *   -> OcrResult
  * ```
  *
- * The detection tuning follows the reference app that reads Thai reliably (OpenJot
+ * Detection tuning follows the reference app that reads Thai reliably (OpenJot
  * `AksonLocalOcr.kt` + `MooJotScanner.kt`): show ML Kit glyphs at roughly the size of a
- * 1400–1600 px photo, then crop the recognizer input from the **original** pixels so no
+ * 1400-1600 px photo, then crop the recognizer input from the **original** pixels so no
  * detail is lost.
- *
- * The engine (and its ONNX session) is created lazily, exactly once, and reused for every
- * frame / image.
  */
 class OcrRepository(
     private val modelRepository: ModelRepository,
@@ -53,6 +51,18 @@ class OcrRepository(
     private var engine: AksonRecognitionEngine? = null
     private val engineLock = Any()
 
+    /**
+     * A bitmap handed to ML Kit when the coroutine was cancelled mid-detection. `await()`
+     * does not cancel the underlying task, so the pixels must survive until the next pass.
+     */
+    private val deferredLock = Any()
+    private var deferredRecycle: Bitmap? = null
+
+    private val activeDetections = AtomicInteger(0)
+
+    @Volatile
+    private var closeRequested = false
+
     val isModelReady: Boolean get() = modelRepository.status().ready
 
     fun modelDirectoryPath(): String = modelRepository.modelDirectory().absolutePath
@@ -60,49 +70,77 @@ class OcrRepository(
     /**
      * Runs detection + recognition on an **upright** bitmap.
      *
-     * @param upsideDownCheck also retry detection/recognition on the 180° rotated image
+     * @param upsideDownCheck also retry detection/recognition on the 180 degree rotated image
      *   (stills only).
-     * @param useRoi crop the centred guide area before detection. Use it for realtime
+     * @param useRoi crop the visible guide area before detection. Use it for realtime
      *   frames, where the page occupies only part of the frame and its glyphs are small.
+     * @param viewAspect width / height of the preview view; used to work out which part of
+     *   the analysis frame the user actually sees (PreviewView uses centre-crop).
      */
     suspend fun recognize(
         bitmap: Bitmap,
         mode: ScanMode,
         upsideDownCheck: Boolean = false,
         useRoi: Boolean = false,
+        viewAspect: Float = 0f,
     ): OcrResult = withContext(Dispatchers.Default + CoroutineName("ocr-pipeline")) {
+        releaseDeferredRecycle()
+
         val startedAt = SystemClock.elapsedRealtime()
         val maxLines = if (mode == ScanMode.ID_CARD) MAX_ID_CARD_LINES else MAX_DOCUMENT_LINES
 
         // A full-frame retry doubles detector cost, so it is only done where it pays off:
-        // still images (already processed once) and ID cards (small, dense text).
+        // still images (processed once) and ID cards (small, dense text).
         val allowFullFrameRetry = !useRoi || mode == ScanMode.ID_CARD
 
-        var boxes = runDetection(bitmap, mode, useRoi, REALTIME_DETECTION_TARGET_WIDTH, maxLines)
+        var boxes = runDetection(
+            source = bitmap,
+            mode = mode,
+            useRoi = useRoi,
+            targetWidth = REALTIME_DETECTION_TARGET_WIDTH,
+            maxLines = maxLines,
+            viewAspect = viewAspect,
+        ).boxes
+
         if (boxes.isEmpty() && allowFullFrameRetry) {
-            boxes = runDetection(bitmap, mode, useRoi = false, FALLBACK_DETECTION_TARGET_WIDTH, maxLines)
+            boxes = runDetection(
+                source = bitmap,
+                mode = mode,
+                useRoi = false,
+                targetWidth = FALLBACK_DETECTION_TARGET_WIDTH,
+                maxLines = maxLines,
+                viewAspect = viewAspect,
+            ).boxes
         }
 
         // Upside-down photos: the Latin detector usually returns nothing for a rotated page,
-        // so retry once on the rotated bitmap and flip the boxes back.
+        // so retry once on the rotated image and flip the boxes back.
         var readUpsideDown = false
         if (boxes.isEmpty() && upsideDownCheck) {
             val rotated = BitmapUtils.rotate(bitmap, 180)
             if (rotated !== bitmap) {
+                var detectionCompleted = false
                 try {
-                    val rotatedBoxes = runDetection(
-                        rotated,
-                        mode,
-                        useRoi,
-                        REALTIME_DETECTION_TARGET_WIDTH,
-                        maxLines,
+                    val run = runDetection(
+                        source = rotated,
+                        mode = mode,
+                        useRoi = useRoi,
+                        targetWidth = REALTIME_DETECTION_TARGET_WIDTH,
+                        maxLines = maxLines,
+                        viewAspect = viewAspect,
                     )
-                    if (rotatedBoxes.isNotEmpty()) {
-                        boxes = rotatedBoxes.map { flip180(it, bitmap.width, bitmap.height) }
+                    detectionCompleted = true
+                    if (run.boxes.isNotEmpty()) {
+                        boxes = run.boxes.map { flip180(it, bitmap.width, bitmap.height) }
                         readUpsideDown = true
                     }
                 } finally {
-                    rotated.recycle()
+                    if (detectionCompleted) {
+                        rotated.recycle()
+                    } else {
+                        // ML Kit may still be reading it; free it on the next pass instead.
+                        deferRecycle(rotated)
+                    }
                 }
             }
         }
@@ -184,6 +222,8 @@ class OcrRepository(
 
     // ---------------------------------------------------------------- detection helpers
 
+    private class DetectionRun(val boxes: List<LineBox>)
+
     /**
      * Runs ML Kit on a (possibly cropped + upscaled) copy and returns boxes in the
      * coordinate system of [source], so the recognizer always crops original pixels.
@@ -194,17 +234,25 @@ class OcrRepository(
         useRoi: Boolean,
         targetWidth: Int,
         maxLines: Int,
-    ): List<LineBox> {
-        val input = buildDetectionInput(source, mode, useRoi, targetWidth)
+        viewAspect: Float,
+    ): DetectionRun {
+        val input = buildDetectionInput(source, mode, useRoi, targetWidth, viewAspect)
         var detectionFinished = false
-        return try {
+        activeDetections.incrementAndGet()
+        try {
             val boxes = detector.detectLineBoxes(input.bitmap, maxLines)
             detectionFinished = true
-            boxes.map { input.mapToSource(it) }
+            return DetectionRun(boxes.map { input.mapToSource(it) })
         } finally {
-            // Only free when ML Kit's task really finished: cancelling `await()` does not
-            // cancel the task itself, and it may still be reading the pixels.
-            if (detectionFinished && input.ownsBitmap) input.bitmap.recycle()
+            val remaining = activeDetections.decrementAndGet()
+            when {
+                // Finished: ML Kit is done with the pixels.
+                detectionFinished && input.ownsBitmap -> input.bitmap.recycle()
+                // Cancelled mid-detection: the task may still be reading them.
+                !detectionFinished && input.ownsBitmap -> deferRecycle(input.bitmap)
+                else -> Unit
+            }
+            if (remaining == 0 && closeRequested) closeDetectorOnce()
         }
     }
 
@@ -213,6 +261,7 @@ class OcrRepository(
         mode: ScanMode,
         useRoi: Boolean,
         targetWidth: Int,
+        viewAspect: Float,
     ): DetectionInput {
         var offsetX = 0
         var offsetY = 0
@@ -220,29 +269,30 @@ class OcrRepository(
         var ownsRegion = false
 
         if (useRoi) {
-            // Mirrors GuideOverlayView: centred, 86 % wide, A4 portrait for documents and
-            // 1.586:1 (w/h) for ID cards, shifted up by 6 % of the height like the overlay.
-            val roiWidth = (source.width * ROI_WIDTH_RATIO).toInt().coerceAtLeast(1)
-            val roiHeight = if (mode == ScanMode.ID_CARD) {
-                (roiWidth / ID_CARD_ASPECT_RATIO).toInt()
+            val visible = visibleRegion(source, viewAspect)
+            val roiWidth = (visible.width * ROI_WIDTH_RATIO).toInt().coerceIn(1, visible.width)
+            val roiHeight = (if (mode == ScanMode.ID_CARD) {
+                roiWidth / ID_CARD_ASPECT_RATIO
             } else {
-                (roiWidth * DOCUMENT_HEIGHT_RATIO).toInt()
-            }.coerceIn(1, source.height)
+                roiWidth * DOCUMENT_HEIGHT_RATIO
+            }).toInt().coerceIn(1, visible.height)
 
-            val left = ((source.width - roiWidth) / 2).coerceAtLeast(0)
-            val centeredTop = ((source.height - roiHeight) / 2 - source.height * ROI_VERTICAL_OFFSET_RATIO)
+            val left = (visible.left + (visible.width - roiWidth) / 2)
+                .coerceIn(0, source.width - roiWidth)
+            val top = (visible.top + (visible.height - roiHeight) / 2 -
+                visible.height * ROI_VERTICAL_OFFSET_RATIO)
                 .toInt()
-                .coerceIn(0, (source.height - roiHeight).coerceAtLeast(0))
+                .coerceIn(0, source.height - roiHeight)
 
             val cropped = BitmapUtils.crop(
                 source,
-                LineBox(left, centeredTop, left + roiWidth, centeredTop + roiHeight),
+                LineBox(left, top, left + roiWidth, top + roiHeight),
             )
             if (cropped != null) {
                 region = cropped
                 ownsRegion = true
                 offsetX = left
-                offsetY = centeredTop
+                offsetY = top
             }
         }
 
@@ -279,7 +329,29 @@ class OcrRepository(
         )
     }
 
-    /** Mirrors a box that was found on the 180° rotated image back onto the original. */
+    /**
+     * Part of [source] that the user actually sees in the preview.
+     *
+     * `PreviewView` uses `fillCenter` (centre-crop), so on a portrait phone the visible bitmap
+     * is narrower than the analysis frame. Using the visible rect keeps the ROI aligned with
+     * the guide overlay and keeps glyphs as large as the tuning assumes.
+     */
+    private fun visibleRegion(source: Bitmap, viewAspect: Float): LineBox {
+        val frameAspect = source.width.toFloat() / source.height.toFloat()
+        val aspect = if (viewAspect in 0.05f..20f) viewAspect else frameAspect
+
+        return if (aspect < frameAspect) {
+            val height = (source.width / aspect).toInt().coerceIn(1, source.height)
+            val top = (source.height - height) / 2
+            LineBox(0, top, source.width, top + height)
+        } else {
+            val width = (source.height * aspect).toInt().coerceIn(1, source.width)
+            val left = (source.width - width) / 2
+            LineBox(left, 0, left + width, source.height)
+        }
+    }
+
+    /** Mirrors a box that was found on the 180 degree rotated image back onto the original. */
     private fun flip180(box: LineBox, imageWidth: Int, imageHeight: Int): LineBox = LineBox(
         left = (imageWidth - box.right).coerceIn(0, imageWidth),
         top = (imageHeight - box.bottom).coerceIn(0, imageHeight),
@@ -305,6 +377,23 @@ class OcrRepository(
             right = ceil(box.right / scale).toInt() + offsetX,
             bottom = ceil(box.bottom / scale).toInt() + offsetY,
         )
+    }
+
+    // ---------------------------------------------------------------- recycle bookkeeping
+
+    private fun deferRecycle(bitmap: Bitmap) {
+        val previous = synchronized(deferredLock) {
+            deferredRecycle.also { deferredRecycle = bitmap }
+        }
+        // The previous deferred bitmap has had a whole pass to finish; it is safe now.
+        BitmapUtils.safeRecycle(previous)
+    }
+
+    private fun releaseDeferredRecycle() {
+        val previous = synchronized(deferredLock) {
+            deferredRecycle.also { deferredRecycle = null }
+        }
+        BitmapUtils.safeRecycle(previous)
     }
 
     // ---------------------------------------------------------------- engine lifecycle
@@ -341,13 +430,23 @@ class OcrRepository(
 
     override fun close() {
         releaseEngine()
-        detector.close()
+        releaseDeferredRecycle()
+        closeRequested = true
+        // ML Kit's close() must not race an in-flight process(); wait for the counter.
+        if (activeDetections.get() == 0) closeDetectorOnce()
+    }
+
+    @Synchronized
+    private fun closeDetectorOnce() {
+        if (!closeRequested) return
+        runCatching { detector.close() }
+            .onFailure { Log.w(TAG, "ปิด ML Kit detector ไม่สำเร็จ", it) }
     }
 
     companion object {
         private const val TAG = "OcrRepository"
 
-        /** Kept in sync with `GuideOverlayView` (86 % wide, shifted up by 6 % of the height). */
+        /** Matches `GuideOverlayView` (86 % wide, shifted up by 6 % of the visible height). */
         const val ROI_WIDTH_RATIO = 0.86f
         const val ROI_VERTICAL_OFFSET_RATIO = 0.06f
 
