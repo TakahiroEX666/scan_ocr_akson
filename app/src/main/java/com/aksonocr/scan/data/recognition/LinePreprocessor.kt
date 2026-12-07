@@ -1,0 +1,128 @@
+package com.aksonocr.scan.data.recognition
+
+import android.graphics.Bitmap
+import java.util.Locale
+import kotlin.math.ceil
+import kotlin.math.min
+
+/**
+ * Converts one cropped text line into the NCHW `FloatArray` that `rec.onnx` expects.
+ *
+ * Mirrors the reference pre-processing of AksonOCR-Lite (`aksonocr_lite/rec.py`):
+ * * the recognizer has a **fixed height of 48 px** and a **dynamic width**
+ * * width is proportional to the crop (`H * w / h`), so the aspect ratio is preserved
+ * * the width is rounded up to a multiple of 16 (`bucket`) for a cheaper ONNX shape cache
+ * * the extra columns are zero padded and later skipped during CTC decoding
+ * * values are scaled to `[-1, 1]` with `(v / 255 - 0.5) / 0.5`
+ * * channel order is **BGR** (the reference feeds OpenCV BGR buffers)
+ */
+class LinePreprocessor(
+    val inputHeight: Int = DEFAULT_INPUT_HEIGHT,
+    val channels: Int = DEFAULT_CHANNELS,
+    val maxInputWidth: Int = DEFAULT_MAX_INPUT_WIDTH,
+    val minInputWidth: Int = DEFAULT_MIN_INPUT_WIDTH,
+    val widthBucket: Int = DEFAULT_WIDTH_BUCKET,
+    val channelOrder: ChannelOrder = ChannelOrder.BGR,
+    private val mean: Float = 0.5f,
+    private val std: Float = 0.5f,
+) {
+
+    enum class ChannelOrder { BGR, RGB }
+
+    /**
+     * @param data NCHW float tensor data, size = channels * height * tensorWidth.
+     * @param tensorWidth width actually fed to the model (bucket rounded).
+     * @param validWidth width that carries real pixels; the rest is padding.
+     */
+    data class Prepared(
+        val data: FloatArray,
+        val height: Int,
+        val channels: Int,
+        val tensorWidth: Int,
+        val validWidth: Int,
+    )
+
+    fun prepare(bitmap: Bitmap): Prepared {
+        require(bitmap.width > 0 && bitmap.height > 0) { "bitmap ว่าง" }
+
+        val naturalWidth = ceil(inputHeight.toDouble() * bitmap.width / bitmap.height)
+            .toInt()
+            .coerceIn(minInputWidth, maxInputWidth)
+        val bucketWidth = ceil(naturalWidth.toDouble() / widthBucket).toInt() * widthBucket
+        val tensorWidth = min(bucketWidth, maxInputWidth).coerceAtLeast(minInputWidth)
+
+        val scaled = if (bitmap.width == naturalWidth && bitmap.height == inputHeight) {
+            bitmap
+        } else {
+            Bitmap.createScaledBitmap(bitmap, naturalWidth, inputHeight, true)
+        }
+
+        try {
+            val pixels = IntArray(naturalWidth * inputHeight)
+            scaled.getPixels(pixels, 0, naturalWidth, 0, 0, naturalWidth, inputHeight)
+
+            val planeSize = inputHeight * tensorWidth
+            val data = FloatArray(channels * planeSize)
+
+            for (y in 0 until inputHeight) {
+                val rowOffset = y * naturalWidth
+                val planeOffset = y * tensorWidth
+                for (x in 0 until naturalWidth) {
+                    val pixel = pixels[rowOffset + x]
+                    val red = (pixel shr 16) and 0xFF
+                    val green = (pixel shr 8) and 0xFF
+                    val blue = pixel and 0xFF
+
+                    if (channels >= 3) {
+                        val first: Int
+                        val third: Int
+                        if (channelOrder == ChannelOrder.BGR) {
+                            first = blue
+                            third = red
+                        } else {
+                            first = red
+                            third = blue
+                        }
+                        data[planeOffset + x] = normalize(first.toFloat())
+                        data[planeSize + planeOffset + x] = normalize(green.toFloat())
+                        data[2 * planeSize + planeOffset + x] = normalize(third.toFloat())
+                    } else {
+                        // Luminance (ITU-R BT.601) for single channel models.
+                        val gray = 0.299f * red + 0.587f * green + 0.114f * blue
+                        data[planeOffset + x] = normalize(gray)
+                    }
+                }
+            }
+
+            return Prepared(
+                data = data,
+                height = inputHeight,
+                channels = channels,
+                tensorWidth = tensorWidth,
+                validWidth = naturalWidth,
+            )
+        } finally {
+            if (scaled !== bitmap) scaled.recycle()
+        }
+    }
+
+    private fun normalize(value: Float): Float = (value / 255f - mean) / std
+
+    override fun toString(): String = String.format(
+        Locale.US,
+        "LinePreprocessor(h=%d, c=%d, bucket=%d, maxW=%d, order=%s)",
+        inputHeight,
+        channels,
+        widthBucket,
+        maxInputWidth,
+        channelOrder,
+    )
+
+    companion object {
+        const val DEFAULT_INPUT_HEIGHT = 48
+        const val DEFAULT_CHANNELS = 3
+        const val DEFAULT_MAX_INPUT_WIDTH = 3200
+        const val DEFAULT_MIN_INPUT_WIDTH = 8
+        const val DEFAULT_WIDTH_BUCKET = 16
+    }
+}
