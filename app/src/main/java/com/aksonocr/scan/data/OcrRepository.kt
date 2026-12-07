@@ -19,6 +19,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.Closeable
 import java.util.Locale
+import kotlin.math.ceil
 import kotlin.math.sqrt
 
 /**
@@ -26,19 +27,19 @@ import kotlin.math.sqrt
  *
  * ```
  * upright Bitmap
- *   -> (optional) centred ROI crop for realtime frames + upscale for detection
+ *   -> (realtime) centred guide ROI + upscale so ML Kit sees big glyphs
  *   -> MlKitTextDetector      (bounding boxes only)
  *   -> map boxes back to the full bitmap
  *   -> reading-order sort     (top->bottom, left->right per row)
- *   -> crop + OCR padding     (25 % above / 20 % below, 15 % sideways of the box height)
+ *   -> crop with OCR padding  (25 % above / 20 % below, 15 % sideways of the box height)
  *   -> AksonRecognitionEngine (rec.onnx, Thai recognition)
  *   -> OcrResult
  * ```
  *
- * Detection tuning is based on the reference implementation that reads Thai reliably
- * (OpenJot `AksonLocalOcr.kt` + `MooJotScanner.kt`): crop the text region and let ML Kit see
- * glyphs at roughly the size of a 1400–1600 px wide photo, then crop the recognizer input
- * from the **original** pixels so no detail is lost.
+ * The detection tuning follows the reference app that reads Thai reliably (OpenJot
+ * `AksonLocalOcr.kt` + `MooJotScanner.kt`): show ML Kit glyphs at roughly the size of a
+ * 1400–1600 px photo, then crop the recognizer input from the **original** pixels so no
+ * detail is lost.
  *
  * The engine (and its ONNX session) is created lazily, exactly once, and reused for every
  * frame / image.
@@ -59,7 +60,8 @@ class OcrRepository(
     /**
      * Runs detection + recognition on an **upright** bitmap.
      *
-     * @param upsideDownCheck also try the 180° rotated crop (stills only).
+     * @param upsideDownCheck also retry detection/recognition on the 180° rotated image
+     *   (stills only).
      * @param useRoi crop the centred guide area before detection. Use it for realtime
      *   frames, where the page occupies only part of the frame and its glyphs are small.
      */
@@ -72,26 +74,57 @@ class OcrRepository(
         val startedAt = SystemClock.elapsedRealtime()
         val maxLines = if (mode == ScanMode.ID_CARD) MAX_ID_CARD_LINES else MAX_DOCUMENT_LINES
 
+        // A full-frame retry doubles detector cost, so it is only done where it pays off:
+        // still images (already processed once) and ID cards (small, dense text).
+        val allowFullFrameRetry = !useRoi || mode == ScanMode.ID_CARD
+
         var boxes = runDetection(bitmap, mode, useRoi, REALTIME_DETECTION_TARGET_WIDTH, maxLines)
-        if (boxes.isEmpty()) {
-            // Second attempt: whole frame, larger. Recovers thin/small text, ID cards lying
-            // outside the guide and images where the guide crop cut the content.
+        if (boxes.isEmpty() && allowFullFrameRetry) {
             boxes = runDetection(bitmap, mode, useRoi = false, FALLBACK_DETECTION_TARGET_WIDTH, maxLines)
         }
-        Log.d(TAG, "detect ${bitmap.width}x${bitmap.height} roi=$useRoi boxes=${boxes.size}")
+
+        // Upside-down photos: the Latin detector usually returns nothing for a rotated page,
+        // so retry once on the rotated bitmap and flip the boxes back.
+        var readUpsideDown = false
+        if (boxes.isEmpty() && upsideDownCheck) {
+            val rotated = BitmapUtils.rotate(bitmap, 180)
+            if (rotated !== bitmap) {
+                try {
+                    val rotatedBoxes = runDetection(
+                        rotated,
+                        mode,
+                        useRoi,
+                        REALTIME_DETECTION_TARGET_WIDTH,
+                        maxLines,
+                    )
+                    if (rotatedBoxes.isNotEmpty()) {
+                        boxes = rotatedBoxes.map { flip180(it, bitmap.width, bitmap.height) }
+                        readUpsideDown = true
+                    }
+                } finally {
+                    rotated.recycle()
+                }
+            }
+        }
+
+        Log.d(
+            TAG,
+            "detect ${bitmap.width}x${bitmap.height} roi=$useRoi boxes=${boxes.size} flipped=$readUpsideDown",
+        )
 
         val ordered = LineAggregator.sortReadingOrder(boxes)
         val recognized = ArrayList<RecognizedLine>(ordered.size)
 
         for (box in ordered) {
-            val padded = box.paddedForRecognition(bitmap.width, bitmap.height)
-            if (padded.height < MIN_LINE_HEIGHT || padded.width < MIN_LINE_WIDTH) continue
+            if (box.height < MIN_DETECTED_LINE_HEIGHT || box.width < MIN_DETECTED_LINE_WIDTH) continue
 
+            // 25 % above / 20 % below keeps Thai tone marks inside the crop.
+            val padded = box.paddedForRecognition(bitmap.width, bitmap.height)
             val crop = BitmapUtils.crop(bitmap, padded) ?: continue
             try {
                 // Resolved per line: if the model was re-imported mid-scan, the remaining lines
                 // simply use the new engine instead of failing on a closed session.
-                val recognition = engineOrCreate().recognize(crop, upsideDownCheck)
+                val recognition = engineOrCreate().recognize(crop, upsideDownCheck || readUpsideDown)
                 if (recognition.text.isNotBlank()) {
                     val line = RecognizedLine(
                         text = recognition.text.trim(),
@@ -163,10 +196,15 @@ class OcrRepository(
         maxLines: Int,
     ): List<LineBox> {
         val input = buildDetectionInput(source, mode, useRoi, targetWidth)
+        var detectionFinished = false
         return try {
-            detector.detectLineBoxes(input.bitmap, maxLines).map { input.mapToSource(it) }
+            val boxes = detector.detectLineBoxes(input.bitmap, maxLines)
+            detectionFinished = true
+            boxes.map { input.mapToSource(it) }
         } finally {
-            if (input.ownsBitmap) input.bitmap.recycle()
+            // Only free when ML Kit's task really finished: cancelling `await()` does not
+            // cancel the task itself, and it may still be reading the pixels.
+            if (detectionFinished && input.ownsBitmap) input.bitmap.recycle()
         }
     }
 
@@ -182,22 +220,29 @@ class OcrRepository(
         var ownsRegion = false
 
         if (useRoi) {
-            // The guide overlay is centred, so a centred ROI with the same aspect ratio
-            // approximates it without needing PreviewView -> bitmap coordinate mapping.
-            val ratio = if (mode == ScanMode.ID_CARD) ID_CARD_ASPECT_RATIO else DOCUMENT_ASPECT_RATIO
+            // Mirrors GuideOverlayView: centred, 86 % wide, A4 portrait for documents and
+            // 1.586:1 (w/h) for ID cards, shifted up by 6 % of the height like the overlay.
             val roiWidth = (source.width * ROI_WIDTH_RATIO).toInt().coerceAtLeast(1)
-            val roiHeight = (roiWidth / ratio).toInt().coerceIn(1, source.height)
+            val roiHeight = if (mode == ScanMode.ID_CARD) {
+                (roiWidth / ID_CARD_ASPECT_RATIO).toInt()
+            } else {
+                (roiWidth * DOCUMENT_HEIGHT_RATIO).toInt()
+            }.coerceIn(1, source.height)
+
             val left = ((source.width - roiWidth) / 2).coerceAtLeast(0)
-            val top = ((source.height - roiHeight) / 2).coerceAtLeast(0)
+            val centeredTop = ((source.height - roiHeight) / 2 - source.height * ROI_VERTICAL_OFFSET_RATIO)
+                .toInt()
+                .coerceIn(0, (source.height - roiHeight).coerceAtLeast(0))
+
             val cropped = BitmapUtils.crop(
                 source,
-                LineBox(left, top, left + roiWidth, top + roiHeight),
+                LineBox(left, centeredTop, left + roiWidth, centeredTop + roiHeight),
             )
             if (cropped != null) {
                 region = cropped
                 ownsRegion = true
                 offsetX = left
-                offsetY = top
+                offsetY = centeredTop
             }
         }
 
@@ -225,8 +270,22 @@ class OcrRepository(
         }.getOrNull() ?: return DetectionInput(region, ownsRegion, offsetX, offsetY, 1f)
 
         if (ownsRegion && scaled !== region) region.recycle()
-        return DetectionInput(scaled, ownsBitmap = true, offsetX, offsetY, scale)
+        return DetectionInput(
+            bitmap = scaled,
+            ownsBitmap = scaled !== source,
+            offsetX = offsetX,
+            offsetY = offsetY,
+            scale = scale,
+        )
     }
+
+    /** Mirrors a box that was found on the 180° rotated image back onto the original. */
+    private fun flip180(box: LineBox, imageWidth: Int, imageHeight: Int): LineBox = LineBox(
+        left = (imageWidth - box.right).coerceIn(0, imageWidth),
+        top = (imageHeight - box.bottom).coerceIn(0, imageHeight),
+        right = (imageWidth - box.left).coerceIn(0, imageWidth),
+        bottom = (imageHeight - box.top).coerceIn(0, imageHeight),
+    )
 
     /**
      * @param bitmap what ML Kit sees.
@@ -242,8 +301,9 @@ class OcrRepository(
         fun mapToSource(box: LineBox): LineBox = LineBox(
             left = (box.left / scale).toInt() + offsetX,
             top = (box.top / scale).toInt() + offsetY,
-            right = (box.right / scale).toInt() + offsetX,
-            bottom = (box.bottom / scale).toInt() + offsetY,
+            // Round outward so the mapped box never loses a pixel to truncation.
+            right = ceil(box.right / scale).toInt() + offsetX,
+            bottom = ceil(box.bottom / scale).toInt() + offsetY,
         )
     }
 
@@ -287,19 +347,26 @@ class OcrRepository(
     companion object {
         private const val TAG = "OcrRepository"
 
-        /** Guide frame ratio, kept in sync with `GuideOverlayView`. */
-        const val ROI_WIDTH_RATIO = 0.92f
+        /** Kept in sync with `GuideOverlayView` (86 % wide, shifted up by 6 % of the height). */
+        const val ROI_WIDTH_RATIO = 0.86f
+        const val ROI_VERTICAL_OFFSET_RATIO = 0.06f
+
+        /** ISO/IEC 7810 ID-1 card: width / height. */
         const val ID_CARD_ASPECT_RATIO = 1.586f
-        const val DOCUMENT_ASPECT_RATIO = 1.414f
+
+        /** A4 portrait: height / width. */
+        const val DOCUMENT_HEIGHT_RATIO = 1.414f
 
         /** Target width for the bitmap handed to ML Kit (reference app uses ~1400 px). */
         const val REALTIME_DETECTION_TARGET_WIDTH = 1600
         const val FALLBACK_DETECTION_TARGET_WIDTH = 2000
         const val MAX_UPSCALE = 2.5f
-        const val MAX_DETECTION_PIXELS = 6_000_000L
 
-        const val MIN_LINE_HEIGHT = 8
-        const val MIN_LINE_WIDTH = 12
+        /** Keeps a single detection pass under ~16 MB of ARGB_8888. */
+        const val MAX_DETECTION_PIXELS = 4_000_000L
+
+        const val MIN_DETECTED_LINE_HEIGHT = 6
+        const val MIN_DETECTED_LINE_WIDTH = 10
 
         const val MAX_DOCUMENT_LINES = 32
         const val MAX_ID_CARD_LINES = 32
