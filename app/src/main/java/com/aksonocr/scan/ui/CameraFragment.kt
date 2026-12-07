@@ -60,6 +60,7 @@ class CameraFragment : Fragment(R.layout.fragment_camera) {
     private var cameraStarted = false
 
     /** True while a still capture is in flight; blocks overlapping takePicture calls. */
+    @Volatile
     private var capturing = false
 
     private val requestCameraPermission =
