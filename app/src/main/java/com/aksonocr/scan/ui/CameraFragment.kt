@@ -20,6 +20,7 @@ import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
+import androidx.core.view.doOnLayout
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.activityViewModels
 import androidx.lifecycle.Lifecycle
@@ -88,6 +89,12 @@ class CameraFragment : Fragment(R.layout.fragment_camera) {
         cameraExecutor = Executors.newSingleThreadExecutor()
 
         binding.guideOverlay.mode = viewModel.cameraState.value.mode
+        binding.previewView.doOnLayout { view ->
+            // fillCenter crops the analysis frame; the OCR ROI uses this aspect to match it.
+            if (view.height > 0) {
+                viewModel.setPreviewAspect(view.width.toFloat() / view.height.toFloat())
+            }
+        }
         binding.modeToggleGroup.check(
             if (viewModel.cameraState.value.mode == ScanMode.ID_CARD) {
                 R.id.buttonModeIdCard
