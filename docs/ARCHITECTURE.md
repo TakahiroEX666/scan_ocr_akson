@@ -3,23 +3,28 @@
 ## 1. ภาพรวม pipeline
 
 ```
-CameraX ImageAnalysis (RGBA_8888, 1280x720, KEEP_ONLY_LATEST)
+CameraX ImageAnalysis (RGBA_8888, bound 1600x1200, KEEP_ONLY_LATEST)
         │  ImageProxyConverter.toRgbaBitmap + rotate(rotationDegrees)
         ▼
    upright Bitmap ──────────────────────────────────────────────┐
         │                                                       │
-        │  ML Kit Text Recognition v2 (DEFAULT_OPTIONS)         │  (ภาพนิ่ง: BitmapLoader
-        │  InputImage.fromBitmap(upright, 0)                    │   + EXIF orientation)
+        │  (realtime) centred ROI 92 % + upscale → ~1600 px      │  (ภาพนิ่ง: BitmapLoader
+        │  ML Kit Text Recognition v2 (DEFAULT_OPTIONS)          │   + EXIF orientation)
+        │  InputImage.fromBitmap(detectionInput, 0)              │
         ▼                                                       │
    Text.TextBlock → Text.Line → line.boundingBox                │
    (ทิ้ง line.text / block.text ทั้งหมด)                        │
         ▼                                                       │
+   map box กลับไปพิกัด bitmap ต้นฉบับ (÷scale + offset)         │
+   ถ้าไม่ได้ box เลย → ลองรอบ 2: เต็มเฟรม + upscale ถึง 2000 px  │
+        ▼                                                       │
    LineAggregator.sortReadingOrder()  (บน→ล่าง, ในแถว ซ้าย→ขวา) │
         ▼                                                       │
-   box.padded(12 %) → BitmapUtils.crop(upright)                 │
+   box.paddedForRecognition()  (บน 25 % / ล่าง 20 % /             │
+   ข้าง 15 % ของความสูง box, box สูงขั้นต่ำ 12 px) → crop ต้นฉบับ │
         ▼                                                       │
    LinePreprocessor: H=48, W=ceil(48*w/h) ปัดขึ้นเป็น múltiple ของ 16,
-   NCHW float, (v/255-0.5)/0.5, BGR                            │
+   NCHW float, (v/255-0.5)/0.5, BGR, ความกว้างสูงสุด 1600 px    │
         ▼                                                       │
    OrtSession.run()  (session เดียว, สร้างครั้งแรกครั้งเดียว)    │
         ▼                                                       │
@@ -77,14 +82,14 @@ UI: `CameraFragment`/`ResultFragment` (ViewBinding) ← `OcrViewModel` (`StateFl
 ```kotlin
 inputName = session.inputNames.first()
 outputName = session.outputNames.first()
-inputShape = session.inputInfo[inputName]?.tensorInfo?.shape   // เช่น [1,3,48,-1]
+inputShape = (session.inputInfo[inputName]?.info as? TensorInfo)?.shape  // เช่น [1,3,48,-1]
 ```
 
 - `channels` = `shape[1]` (1 หรือ 3) → preprocessor ปรับเป็น grayscale/NCHW ตามจริง
 - `height` = `shape[2]` (ถ้าเป็นค่าคงที่) ไม่เช่นนั้นใช้ 48
 - ถ้า `shape[3]` เป็นค่าคงที่ (static width export เช่น 320/1600) จะป้อนความกว้างนั้นเป๊ะ ๆ
   (pad ขวาด้วย 0) ถ้าเป็น `-1` (dynamic) จะใช้สูตรของ reference + ปัดขึ้นเป็น múltiple ของ 16
-  และจำกัดไม่เกิน 4096 เพื่อกัน OOM จาก metadata ที่ผิด
+  และ cap ที่ 1600 px (เท่ากับ `MAX_WIDTH` ของแอปอ้างอิง OpenJot)
 - output รองรับทั้ง `[N,T,C]` และ `[T,C]` โดยดูจาก `OnnxTensor.info.shape`
 - ถ้า output ไม่ใช่ tensor ที่รองรับ → throw พร้อมข้อความอธิบาย (ไม่ crash เงียบ)
 
@@ -130,7 +135,25 @@ val engine = AksonRecognitionEngine(
 - `autoCaptureArmed` กันการยิงซ้ำ จนกว่าจะกลับเข้าหน้ากล้องหรือสแกนจบ
 - fragment ถ่ายภาพนิ่งความละเอียดเต็ม → pipeline เดียวกัน (`upsideDownCheck = true`) → Result
 
-## 8. ข้อตกลงเรื่อง ML Kit
+## 8. Detection tuning (เทียบกับแอปอ้างอิง OpenJot)
+
+แอปอ้างอิงที่อ่านไทยได้แม่น (`Oj/AksonLocalOcr.kt`, `Oj/MooJotScanner.kt`) ใช้ ML Kit Latin
+หา box + Akson `rec.onnx` อ่านไทยเหมือนกัน แต่มีค่าที่ต่างจากเวอร์ชันแรกของโปรเจกต์นี้:
+
+| จุด | แอปอ้างอิง | โปรเจกต์นี้ (หลังปรับ) |
+|---|---|---|
+| ขนาดภาพเข้า ML Kit | ภาพที่ย่อให้ ≤1400 px และตัวอักษรกินเกือบเต็มภาพ | crop ROI 92 % กลางภาพ + upscale ให้กว้าง ~1600 px |
+| Padding ก่อน rec | บน 25 % / ล่าง 20 % / ข้าง 15 % ของ **ความสูง** box, box สูงขั้นต่ำ 12 px | `paddedForRecognition()` ใช้ค่าเดียวกัน |
+| ความกว้างสูงสุดของ tensor | 1600 | 1600 |
+| กรณีไม่พบข้อความ | – | ลอง detection รอบ 2: เต็มเฟรม + upscale ถึง 2000 px |
+| วันที่บนบัตร | – | `ThaiIdCardParser` เลือกวันที่จากบรรทัด `เกิด…` และตัดก่อน `ออกบัตร/หมดอายุ` |
+
+**ทำไมต้องเปลี่ยน resolution ของ ImageAnalysis**: ทดสอบจริงแล้วเฟรม 720p ทำให้บรรทัด
+ข้อความบนเอกสารเหลือสูง ~14 px และ ML Kit คืน 0 box ทั้งที่ภาพนิ่ง crop เดียวกันอ่านได้
+จึงขยับเป็น bound `1600x1200` (CameraX เลือกขนาดที่ใกล้ที่สุดที่ไม่เกินให้เอง) และยังคง
+throttle ~3 fps + `KEEP_ONLY_LATEST` ตามเดิม
+
+## 9. ข้อตกลงเรื่อง ML Kit
 
 - ใช้ `TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)` (Latin, bundled)
 - ใช้เฉพาะ `line.boundingBox`; `boundingBox == null` → ข้าม (ไม่ crash)
