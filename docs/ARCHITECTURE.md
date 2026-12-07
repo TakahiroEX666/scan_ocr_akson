@@ -52,6 +52,8 @@ UI: `CameraFragment`/`ResultFragment` (ViewBinding) ← `OcrViewModel` (`StateFl
 - `canAcceptFrame()` เช็คก่อนแปลง ImageProxy → Bitmap (ถ้าไม่ผ่าน ไม่ต้อง allocate)
 - session เดียว + `@Synchronized recognize()`
 - `Bitmap` ทุกก้อนถูก recycle ใน `finally` (ตรวจ identity ก่อนเสมอ เพราะ `rotate`/`scaleDown` คืน instance เดิมได้)
+- ภาพนิ่งที่ถ่ายระหว่างที่เฟรม realtime กำลังประมวลผลจะถูก **คิวไว้ 1 ภาพ** (ภาพใหม่ทับภาพเก่า)
+  แล้วเริ่มอัตโนมัติเมื่อรอบปัจจุบันจบ — ไม่ถูกทิ้งเงียบ ๆ
 - `ImageProxy.close()` ใน `finally` ของ analyzer ทุกกรณี
   (ปลอดภัยกว่า `addOnCompleteListener` เพราะเราไม่ส่ง `MediaImage` ให้ ML Kit เลย — ส่ง Bitmap)
 
@@ -80,7 +82,9 @@ inputShape = session.inputInfo[inputName]?.tensorInfo?.shape   // เช่น [
 
 - `channels` = `shape[1]` (1 หรือ 3) → preprocessor ปรับเป็น grayscale/NCHW ตามจริง
 - `height` = `shape[2]` (ถ้าเป็นค่าคงที่) ไม่เช่นนั้นใช้ 48
-- `maxWidth` = `shape[3]` ถ้าเป็นค่าคงที่ (>0) ไม่เช่นนั้น 3200
+- ถ้า `shape[3]` เป็นค่าคงที่ (static width export เช่น 320/1600) จะป้อนความกว้างนั้นเป๊ะ ๆ
+  (pad ขวาด้วย 0) ถ้าเป็น `-1` (dynamic) จะใช้สูตรของ reference + ปัดขึ้นเป็น múltiple ของ 16
+  และจำกัดไม่เกิน 4096 เพื่อกัน OOM จาก metadata ที่ผิด
 - output รองรับทั้ง `[N,T,C]` และ `[T,C]` โดยดูจาก `OnnxTensor.info.shape`
 - ถ้า output ไม่ใช่ tensor ที่รองรับ → throw พร้อมข้อความอธิบาย (ไม่ crash เงียบ)
 
