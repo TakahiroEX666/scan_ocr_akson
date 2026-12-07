@@ -7,7 +7,6 @@ import com.aksonocr.scan.data.detection.MlKitTextDetector
 import com.aksonocr.scan.data.model.ModelRepository
 import com.aksonocr.scan.data.recognition.AksonRecognitionEngine
 import com.aksonocr.scan.data.recognition.RecognitionEngine
-import com.aksonocr.scan.domain.LineAggregator
 import com.aksonocr.scan.domain.OcrResult
 import com.aksonocr.scan.domain.RecognizedLine
 import com.aksonocr.scan.domain.ScanMode
