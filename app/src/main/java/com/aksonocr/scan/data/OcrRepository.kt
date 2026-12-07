@@ -11,6 +11,7 @@ import com.aksonocr.scan.domain.OcrResult
 import com.aksonocr.scan.domain.RecognizedLine
 import com.aksonocr.scan.domain.ScanMode
 import com.aksonocr.scan.util.BitmapUtils
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -55,7 +56,6 @@ class OcrRepository(
         upsideDownCheck: Boolean = false,
     ): OcrResult = withContext(Dispatchers.Default + CoroutineName("ocr-pipeline")) {
         val startedAt = SystemClock.elapsedRealtime()
-        val activeEngine = engineOrCreate()
         val maxLines = if (mode == ScanMode.ID_CARD) MAX_ID_CARD_LINES else MAX_DOCUMENT_LINES
 
         val boxes = detector.detectLineBoxes(bitmap, maxLines)
@@ -69,7 +69,9 @@ class OcrRepository(
 
             val crop = BitmapUtils.crop(bitmap, padded) ?: continue
             try {
-                val recognition = activeEngine.recognize(crop, upsideDownCheck)
+                // Resolved per line: if the model was re-imported mid-scan, the remaining lines
+                // simply use the new engine instead of failing on a closed session.
+                val recognition = engineOrCreate().recognize(crop, upsideDownCheck)
                 if (recognition.text.isNotBlank()) {
                     recognized += RecognizedLine(
                         text = recognition.text.trim(),
@@ -78,7 +80,9 @@ class OcrRepository(
                         upsideDown = recognition.upsideDown,
                     )
                 }
-            } catch (error: Throwable) {
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
                 // One broken crop must never kill the whole scan.
                 Log.w(TAG, "อ่านบรรทัดล้มเหลว box=$padded", error)
             } finally {
