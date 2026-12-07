@@ -1,6 +1,7 @@
 package com.aksonocr.scan.pipeline
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -56,7 +57,7 @@ class DateExtractorTest {
     fun `a time printed with a period and thai marker is read`() {
         assertEquals("19:51", DateExtractor.timeOn("โอนเงินสำเร็จ 19.51 น."))
         assertEquals("08:05", DateExtractor.timeOn("08:05"))
-        assertEquals(null, DateExtractor.timeOn("99:99"))
+        assertNull(DateExtractor.timeOn("99:99"))
     }
 
     @Test

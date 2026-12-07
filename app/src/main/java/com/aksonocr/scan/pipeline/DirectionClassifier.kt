@@ -115,5 +115,4 @@ object DirectionClassifier {
             .split(' ')
             .map { ThaiText.fold(it) }
             .filter { it.length >= 2 }
-    }
 }

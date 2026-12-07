@@ -53,7 +53,9 @@ object RecordExtractor {
                 provenance = Provenance(FieldSource.THAI_OCR, 0.9f, dateHit.lineIndex),
             )
 
-            qr?.dateIso != null -> TextField(
+            // The null check of `qr` sits inside the condition on purpose: a safe-call chain
+            // such as `qr?.dateIso != null` does not smart cast `qr` for the branch body.
+            qr != null && !qr.dateIso.isNullOrBlank() -> TextField(
                 value = qr.dateIso,
                 provenance = Provenance(FieldSource.QR, 0.99f, -1),
             )
@@ -66,7 +68,7 @@ object RecordExtractor {
 
         val parties = PartyExtractor.extract(lines)
         val ref = when {
-            !qr?.transRef.isNullOrBlank() -> TextField(
+            qr != null && qr.transRef.isNotBlank() -> TextField(
                 value = qr.transRef,
                 provenance = Provenance(FieldSource.QR, 0.99f, -1),
             )

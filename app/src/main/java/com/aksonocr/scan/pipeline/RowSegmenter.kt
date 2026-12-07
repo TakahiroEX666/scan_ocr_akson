@@ -28,8 +28,13 @@ object RowSegmenter {
 
         for (entry in sorted) {
             val current = groups.lastOrNull()
-            val overlaps = current != null && current.any { sameRow(it.value.box, entry.value.box) }
-            if (overlaps) current.add(entry) else groups.add(mutableListOf(entry))
+            // The null check has to sit inside the `if`: a boolean derived from it does not
+            // smart cast `current` for the statement after it.
+            if (current != null && current.any { sameRow(it.value.box, entry.value.box) }) {
+                current.add(entry)
+            } else {
+                groups.add(mutableListOf(entry))
+            }
         }
 
         return groups.map { group ->

@@ -112,7 +112,11 @@ class ModelRepository(private val context: Context) {
                     return ImportResult.Failure("ไฟล์ \"$displayName\" ว่างหรือเสียหาย")
                 }
                 imported += targetName
-                Log.i(TAG, "imported $displayName -> ${target.absolutePath} (${target.length()} bytes)")            } catch (error: Throwable) {
+                Log.i(
+                    TAG,
+                    "imported $displayName -> ${target.absolutePath} (${target.length()} bytes)",
+                )
+            } catch (error: Throwable) {
                 Log.e(TAG, "import ล้มเหลว: $displayName", error)
                 return ImportResult.Failure("คัดลอกไฟล์ \"$displayName\" ไม่สำเร็จ: ${error.message}")
             }
