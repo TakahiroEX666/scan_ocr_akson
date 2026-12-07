@@ -3,6 +3,7 @@ package com.aksonocr.scan.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.os.Bundle
 import android.view.View
 import android.widget.Toast
@@ -11,6 +12,7 @@ import androidx.fragment.app.activityViewModels
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import com.aksonocr.scan.BuildConfig
 import com.aksonocr.scan.R
 import com.aksonocr.scan.databinding.FragmentResultBinding
 import com.aksonocr.scan.domain.ScanMode
@@ -45,6 +47,14 @@ class ResultFragment : Fragment(R.layout.fragment_result) {
         }
 
         render(viewModel.resultState.value)
+
+        // Debug harness entry: long-press the debug line to open the OCR Lab (debug builds only,
+        // and the activity refuses to run in a release build even if it is reached).
+        binding.debugInfo.setOnLongClickListener {
+            if (!BuildConfig.DEBUG) return@setOnLongClickListener false
+            startActivity(Intent(requireContext(), LabActivity::class.java))
+            true
+        }
 
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -83,15 +93,24 @@ class ResultFragment : Fragment(R.layout.fragment_result) {
             getString(R.string.result_needs_review)
         }
 
-        binding.debugInfo.text = String.format(
-            Locale.US,
-            "mode=%s lines=%d avgConf=%.3f %d ms%s",
-            state.mode.name,
-            state.lineCount,
-            state.averageConfidence,
-            state.durationMs,
-            if (state.confirmed) " confirmed" else "",
-        )
+        binding.debugInfo.text = buildString {
+            append(
+                String.format(
+                    Locale.US,
+                    "mode=%s lines=%d avgConf=%.3f %d ms%s",
+                    state.mode.name,
+                    state.lineCount,
+                    state.averageConfidence,
+                    state.durationMs,
+                    if (state.confirmed) " confirmed" else "",
+                ),
+            )
+            // The finance pipeline's one-line verdict (doc type, amount, direction, decision).
+            val summary = state.moneySummary
+            if (summary.isNotEmpty()) {
+                append("\n").append(summary)
+            }
+        }
     }
 
     private fun validateAndConfirm() {

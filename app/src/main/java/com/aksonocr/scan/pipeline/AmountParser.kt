@@ -1,0 +1,145 @@
+package com.aksonocr.scan.pipeline
+
+/**
+ * Amount extraction from OCR lines.
+ *
+ * Design rules (each one exists because a slip broke without it):
+ * * money is integer satang, never a float;
+ * * a bare integer is only accepted when it stands alone, so digits inside dates, times,
+ *   account masks and references are not mistaken for money;
+ * * a number is trusted more when its line carries a label (`จำนวนเงิน`), a currency marker
+ *   (`บาท`, `THB`) or decimals — that weighting is what [pickMain] scores;
+ * * lines that are a balance, a fee or a VAT line are excluded before scoring;
+ * * the same amount printed twice is recorded by [candidates], because
+ *   [SafetyGate] treats "confirmed twice" as a second source.
+ */
+object AmountParser {
+
+    /** Labels that mean "this is the transfer/payment amount". */
+    val AMOUNT_LABELS: List<String> = listOf(
+        "จำนวนเงิน", "จำนวน", "ยอดโอน", "ยอดเงิน", "ยอดชำระ", "ยอดรวม", "รวมทั้งสิ้น",
+        "ยอดสุทธิ", "สุทธิ", "amount", "transfer amount", "total", "grand total", "net total",
+    )
+
+    /** Labels of lines that must never be the main amount. */
+    val EXCLUDED_LABELS: List<String> = listOf(
+        "คงเหลือ", "balance", "available", "ค่าธรรมเนียม", "ค่าบริการ", "fee", "service charge",
+        "vat", "ภาษีมูลค่าเพิ่ม", "ส่วนลด", "discount", "แต้ม", "point", "points",
+        "เลขที่", "หมายเลข", "reference", "transaction id",
+    )
+
+    /** Currency markers, including the two ways ML Kit Latin misreads `บาท`. */
+    val CURRENCY_MARKERS: List<String> = listOf("บาท", "thb", "baht", "฿", "un", "unn")
+
+    /**
+     * `1,234.50` / `3.981.11` (OCR comma/period confusion) / `1250` / `1,250`.
+     *
+     * The alternation order matters: the grouped forms are tried before the plain form so
+     * `1,250.00` is not read as `1,250` followed by `00`.
+     */
+    private val AMOUNT_REGEX = Regex(
+        """(?<![\d.,])(\d{1,3}(?:[.,]\d{3})+(?:[.,]\d{1,2})?|\d{1,3}(?:,\d{3})+|\d+[.]\d{1,2}|\d+)(?![\d])""",
+    )
+
+    private val TIME_LIKE = Regex("""\d{1,2}:\d{2}""")
+
+    /** One number found on a line, with the evidence that came with it. */
+    data class Candidate(
+        val satang: Long,
+        val lineIndex: Int,
+        val raw: String,
+        val hasLabel: Boolean,
+        val hasCurrency: Boolean,
+        val hasDecimals: Boolean,
+    ) {
+        /** Score used by [pickMain]; label beats currency beats decimals. */
+        val score: Int
+            get() = (if (hasLabel) 4 else 0) + (if (hasCurrency) 2 else 0) + (if (hasDecimals) 1 else 0)
+    }
+
+    /** All plausible amounts on the page, in reading order. */
+    fun candidates(lines: List<String>): List<Candidate> {
+        val out = ArrayList<Candidate>()
+        lines.forEachIndexed { index, rawLine ->
+            val line = ThaiText.normalize(rawLine)
+            if (line.isEmpty()) return@forEachIndexed
+            val folded = ThaiText.fold(line)
+            val hasLabel = AMOUNT_LABELS.any { ThaiText.fold(it).let { label -> label.isNotEmpty() && folded.contains(label) } }
+            if (EXCLUDED_LABELS.any { ThaiText.containsFolded(line, it) }) return@forEachIndexed
+
+            val hasCurrency = CURRENCY_MARKERS.any { ThaiText.containsFolded(line, it) } ||
+                line.contains('฿')
+            // A time such as `19.51 น.` is not an amount: mask it before scanning.
+            val masked = TIME_LIKE.replace(line, "  ")
+                .replace(Regex("""\d{1,2}[.]\d{2}\s*น\.?"""), "  ")
+
+            for (match in AMOUNT_REGEX.findAll(masked)) {
+                val raw = match.value
+                val satang = toSatang(raw) ?: continue
+                if (satang <= 0L) continue
+
+                val before = masked.getOrNull(match.range.first - 1)
+                val after = masked.getOrNull(match.range.last + 1)
+                if (before != null && (before.isLetterOrDigit() || before == '/' || before == ':')) continue
+                if (after != null && (after.isLetterOrDigit() || after == '.' || after == ':')) continue
+
+                val hasDecimals = raw.contains('.') || raw.contains(',')
+                // A long run of digits with no separators is a reference id, not money.
+                if (!hasDecimals && !hasLabel && !hasCurrency && raw.length >= 7) continue
+
+                out += Candidate(
+                    satang = satang,
+                    lineIndex = index,
+                    raw = raw,
+                    hasLabel = hasLabel,
+                    hasCurrency = hasCurrency,
+                    hasDecimals = hasDecimals,
+                )
+            }
+        }
+        return out
+    }
+
+    /**
+     * The main amount: highest score wins; an earlier line wins a tie, because a transfer
+     * slip prints the amount before the balance and the fee.
+     *
+     * Only candidates carrying *some* evidence (label, currency or decimals) are eligible,
+     * which is what keeps a reference number or a year out.
+     */
+    fun pickMain(candidates: List<Candidate>): Candidate? = candidates
+        .filter { it.score > 0 }
+        .maxWithOrNull(compareBy({ it.score }, { -it.lineIndex }))
+
+    /** True when the same amount appears on two different lines. */
+    fun isConfirmedTwice(candidates: List<Candidate>, satang: Long): Boolean =
+        candidates.filter { it.satang == satang }.map { it.lineIndex }.distinct().size >= 2
+
+    /**
+     * `2,922.50` -> 292250; `3.981.11` -> 398111 (OCR read a thousands comma as a period);
+     * `1,250` -> 125000; `99.9` -> 9990.
+     */
+    fun toSatang(number: String): Long? {
+        if (number.isEmpty()) return null
+        var cleaned = number.replace(",", "")
+        val dots = cleaned.count { it == '.' }
+        if (dots > 1) {
+            // Everything before the last dot is the integer part (thousands separators).
+            val lastDot = cleaned.lastIndexOf('.')
+            val integerPart = cleaned.substring(0, lastDot).replace(".", "")
+            val fractionPart = cleaned.substring(lastDot + 1)
+            cleaned = "$integerPart.$fractionPart"
+        }
+        val integerText = cleaned.substringBefore('.')
+        val fractionText = if (cleaned.contains('.')) cleaned.substringAfter('.') else ""
+        if (fractionText.length > 2) return null
+        val baht = if (integerText.isEmpty()) 0L else integerText.toLongOrNull() ?: return null
+        val fraction = when (fractionText.length) {
+            0 -> 0L
+            1 -> (fractionText.toLongOrNull() ?: return null) * 10
+            else -> fractionText.toLongOrNull() ?: return null
+        }
+        if (baht == 0L && fraction == 0L) return null
+        return baht * 100L + fraction
+    }
+}

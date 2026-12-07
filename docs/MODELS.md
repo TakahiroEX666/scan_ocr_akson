@@ -1,76 +1,82 @@
 # การเตรียมไฟล์โมเดล (rec.onnx / rec_charset.json)
 
-โปรเจกต์นี้ **ไม่มีไฟล์โมเดลอยู่ใน repo และไม่มีใน `assets/`** (ตามข้อกำหนดของโปรเจกต์)
-ผู้ใช้เป็นผู้นำเข้าไฟล์เองในเครื่อง โดยแอปทำงานออฟไลน์ทั้งหมดและไม่ดาวน์โหลดอะไรทั้งสิ้น
+## 1. สถานะปัจจุบัน: โมเดลถูก bundle ไว้ใน APK
 
-## 1. แหล่งไฟล์
+ตั้งแต่เวอร์ชัน 1.1.0 โปรเจกต์นี้ **ฝังโมเดลไว้ใน `assets/akson_ocr/`** เพื่อให้ติดตั้งแล้วใช้งานได้ทันที
 
-| ไฟล์ | ขนาด | ลิงก์ |
+| ไฟล์ | ขนาด | ที่อยู่ |
 |---|---|---|
-| `rec.onnx` | ~4.5 MB | <https://huggingface.co/Remtir/AksonOCR-Lite/resolve/main/rec.onnx> |
-| `rec_charset.json` | ~27.8 KB | <https://huggingface.co/Remtir/AksonOCR-Lite/resolve/main/rec_charset.json> |
+| `rec.onnx` | ~4.5 MB | `app/src/main/assets/akson_ocr/rec.onnx` |
+| `rec_charset.json` | ~27.8 KB | `app/src/main/assets/akson_ocr/rec_charset.json` |
 
-สัญญาอนุญาต: **Apache-2.0** — ดู <https://github.com/Remtir/AksonOCR-Lite>
+สัญญาอนุญาต: **Apache-2.0** — <https://github.com/Remtir/AksonOCR-Lite>
+(การแจกจ่ายในแอปทำได้ แต่ต้องคง NOTICE/attribution ของโมเดลไว้ในหน้า About หรือเอกสาร)
 
-> ต้องใช้ `rec.onnx` (Thai recognizer) เท่านั้น ไม่ต้องใช้ `det.onnx`, `layout.onnx` ฯลฯ
-> เพราะโปรเจกต์นี้ใช้ ML Kit เป็นตัวหา bounding box
+`.gitignore` ตั้งใจยกเว้นกฎ `*.onnx` เฉพาะไฟล์นี้ (`!app/src/main/assets/akson_ocr/rec.onnx`)
+เพื่อให้ CI build ได้จาก repo ตรง ๆ โดยไม่ต้องดาวน์โหลดอะไรตอน build
 
-## 2. วิธีที่ 1 — นำเข้าผ่านแอป (แนะนำ)
+## 2. ลำดับความสำคัญของแหล่งโมเดล
 
-1. เปิดแอป → จะเห็นแบนเนอร์ “ยังไม่มีไฟล์โมเดล (rec.onnx / rec_charset.json)”
-2. กด **“นำเข้าโมเดล”**
-3. เลือกไฟล์ให้ครบทั้งสองไฟล์ (กดเลือกหลายไฟล์พร้อมกันได้ รองรับ MIME `*/*`)
-4. แอปจะคัดลอกเข้าโฟลเดอร์ภายในของแอป แล้วโหลด session ใหม่ทันที
-
-แอปจัดเก็บไว้ที่:
+`ModelRepository.status().source` บอกว่าโมเดลที่ใช้อยู่มาจากไหน:
 
 ```
-Android/data/com.aksonocr.scan/files/aksonocr/rec.onnx
-Android/data/com.aksonocr.scan/files/aksonocr/rec_charset.json
+imported  >  bundled  >  missing
 ```
 
-(ถ้าอุปกรณ์ไม่มี external files dir จะ fallback ไปที่ `filesDir/aksonocr/`)
+1. **imported** — ไฟล์ที่ผู้ใช้วางไว้ (หรือนำเข้าผ่านปุ่มในแอป) ที่
 
-## 3. วิธีที่ 2 — วางไฟล์เองผ่าน file manager / adb
+   ```
+   Android/data/com.aksonocr.scan/files/aksonocr/rec.onnx
+   Android/data/com.aksonocr.scan/files/aksonocr/rec_charset.json
+   ```
+
+2. **bundled** — `assets/akson_ocr/` ใน APK
+3. **missing** — ไม่มีทั้งสองทาง (แอปจะแจ้งเตือนและไม่ยอมสแกน)
+
+การมี `imported` มาก่อนทำให้ **ลองโมเดลใหม่ได้โดยไม่ต้อง build APK ใหม่** ซึ่งเป็นสิ่งที่ต้องมี
+ตอน tune OCR: วางไฟล์ → เปิดแอป → กด "โหลดโมเดลใหม่" → รัน lab
+
+## 3. การนำเข้าไฟล์ผ่านแอป (ทางเลือก)
+
+1. เปิดแอป → กด **"นำเข้าโมเดล"**
+2. เลือกไฟล์ `.onnx` และ `.json` (เลือกหลายไฟล์พร้อมกันได้)
+3. แอปคัดลอกเข้าโฟลเดอร์ด้านบน แล้วทิ้ง ONNX session เดิม เพื่อให้รอบถัดไปใช้โมเดลใหม่
+
+หรือใช้ adb:
 
 ```bash
 adb push rec.onnx        /sdcard/Android/data/com.aksonocr.scan/files/aksonocr/
 adb push rec_charset.json /sdcard/Android/data/com.aksonocr.scan/files/aksonocr/
 ```
 
-หรือคัดลอกผ่าน file manager ไปที่ path เดียวกัน (สร้างโฟลเดอร์ `aksonocr` ถ้ายังไม่มี)
-แล้วเปิดแอปใหม่ — สถานะจะเปลี่ยนเป็น “โมเดลพร้อมใช้งาน”
-
-หมายเหตุ: path นี้เป็น app-specific external storage จึงไม่ต้องขอ permission
-และไม่ต้องใช้ MANAGE_EXTERNAL_STORAGE
-
 ## 4. การตรวจสอบว่าโหลดถูก
 
-- ใน logcat ดูแท็ก `AksonRecognition` จะมีบรรทัดสรุป เช่น
+logcat แท็ก `AksonRecognition` จะพิมพ์ข้อมูลที่อ่านจาก **metadata จริง** ของโมเดล:
 
-  ```
-  rec.onnx input=input [1, 3, 48, -1] type=FLOAT output=output charset=2455 blank=0 LinePreprocessor(h=48, c=3, ...)
-  ```
+```
+rec.onnx input=input [1, 3, 48, -1] type=FLOAT output=output charset=2455 blank=0 LinePreprocessor(h=48, c=3, ...)
+```
 
-- ตัวเลขเหล่านี้ยืนยันว่าแอปอ่าน **metadata จริง** ของโมเดล ไม่ได้เดาชื่อ input/output
-- ถ้า charset ไม่ถูกต้องจะขึ้น `IllegalArgumentException` ที่มีข้อความภาษาไทยอธิบาย
-- ถ้าไฟล์ ONNX เสียหาย/ตัดไม่ครบ จะขึ้น “โหลด rec.onnx ไม่สำเร็จ”
+ผลลัพธ์ของ pipeline จะเก็บค่านี้ไว้ใน `RunRecord.versions` ด้วย (`bundled/4500000B`)
+ทำให้เทียบผล lab สองรอบได้ว่าต่างกันเพราะโมเดลหรือเพราะโค้ด
 
 ## 5. รูปแบบของ `rec_charset.json`
 
 ```json
-{
-  "chars": ["", "ก", "ข", "...", "ผู้", "..."]
-}
+{ "blank": 0, "chars": ["", "ก", "ข", "...", "ฮ๋ำ", " "] }
 ```
 
 - index 0 = CTC blank
-- แต่ละ entry อาจเป็น grapheme cluster ไทย (เช่น `ผู้`, `ใช้`) ตามที่โมเดล AksonOCR ใช้
-- แอปรองรับคีย์ `chars`, `vocab`, `vocabulary`, `alphabet`, `tokens` และไฟล์ที่เป็น array เปล่า ๆ
-- ตัวอย่างโครงสร้าง (ไม่ใช่ไฟล์จริง) อยู่ที่ [`../sample/rec_charset.sample.json`](../sample/rec_charset.sample.json)
+- entry เป็น **grapheme cluster ไทย** (หลาย code point) เช่น `"กั"`, `"กำ"`, `"ฮ๊ำ"`
+- ต้องมีจำนวน entry เท่ากับ class dimension ของ output โมเดล (24xx) — ถ้าไม่ตรง
+  การ decode จะได้ข้อความเพี้ยนทั้งหน้าโดยไม่มี error
+- ตัวเลขมีทั้ง ASCII และเลขไทย (`๐`–`๙`) → pipeline จึง fold เลขไทยเป็น ASCII ก่อน parse เสมอ
 
-## 6. ทำไมไม่ใช้ assets
+## 6. ถ้าจะเปลี่ยนไปใช้ detection model ของ AksonOCR
 
-ตามข้อกำหนดของโปรเจกต์: “assets ให้ผู้ใช้ใส่เองภายใน external storage เท่านั้น”
-ดังนั้น `app/src/main/assets/` จึงว่าง (มีแค่ README) และโค้ดทุกเส้นทางอ่านไฟล์จาก
-`ModelRepository` (external files dir / SAF import) เท่านั้น
+โปรเจกต์นี้ใช้ ML Kit เป็นตัวหา bounding box (ไม่ใช้ `det.onnx`) เพราะ:
+- ML Kit ทำงานเร็วบน CPU และไม่ต้องดาวน์โหลดโมเดลเพิ่ม
+- เราไม่ต้องการข้อความจาก ML Kit เลย ต้องการแค่พิกัด (ดู `docs/ARCHITECTURE.md`)
+
+ถ้าจะเปลี่ยนเป็น `det.onnx` + `layout.onnx` ในอนาคต ให้ทำเป็น implementation ใหม่ของ
+`MlKitTextDetector` ที่คืน `DetectionResult` เหมือนกัน — pipeline ที่เหลือไม่ต้องแก้

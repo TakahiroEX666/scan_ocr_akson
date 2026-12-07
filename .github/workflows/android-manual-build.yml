@@ -74,6 +74,15 @@ jobs:
             echo "::warning::android-35 platform not found on this runner"
           fi
 
+      # The recognizer is bundled in the APK since 1.1.0: a build without it produces an app
+      # that cannot scan anything, so fail early and loudly.
+      - name: Verify the bundled recognizer is committed
+        run: |
+          set -euo pipefail
+          test -s app/src/main/assets/akson_ocr/rec.onnx
+          test -s app/src/main/assets/akson_ocr/rec_charset.json
+          ls -l app/src/main/assets/akson_ocr/
+
       - name: Unit tests (JVM, no device needed)
         run: gradle --no-daemon --stacktrace --warning-mode=all testDebugUnitTest
 

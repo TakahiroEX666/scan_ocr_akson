@@ -164,3 +164,34 @@ ROI คำนวณจาก *พื้นที่ที่ผู้ใช้�
 - ใช้เฉพาะ `line.boundingBox`; `boundingBox == null` → ข้าม (ไม่ crash)
 - ไม่มีโค้ดส่วนใดอ่าน `line.text`, `block.text`, `Text.text`
 - ไม่มี Thai Text Recognizer ของ ML Kit ในโปรเจกต์
+- `MlKitTextDetector.detectLineBoxes()` คืน `DetectionResult(boxes, failure)`:
+  "ไม่พบข้อความ" กับ "detector พัง" เป็นคนละเรื่อง และ pipeline บันทึกแยก
+
+## 10. Finance pipeline (v1.1)
+
+หลัง `PageArtifact` ถูกสร้าง (text + geometry + confidence + versions) งานทั้งหมดที่เหลือ
+เป็น Kotlin บริสุทธิ์และทดสอบบน JVM ได้:
+
+```
+PageArtifact + qrRaw
+   -> SlipQr.parse       TLV + CRC-16/CCITT-FALSE  (pipeline/SlipQr.kt)
+   -> DocClassifier      SLIP | RECEIPT | STATEMENT | ID_CARD | UNKNOWN
+   -> RecordExtractor    amount/date/payee/ref/memo  (ReceiptExtractor สำหรับใบเสร็จ,
+                         RowSegmenter สำหรับภาพหน้าจอหลายรายการ)
+   -> SafetyGate         AUTO_OK | DRAFT | REJECT + reason codes
+   -> RunRecord          (serializable, เก็บได้ทั้งก้อน)
+```
+
+รายละเอียด + กติกาการตัดสิน: `docs/PIPELINE.md`
+เครื่องมือวัดผล (corpus + metric + accept golden): `docs/LAB.md`
+
+สิ่งที่เปลี่ยนจากเวอร์ชันก่อน:
+
+| เดิม | ใหม่ |
+|---|---|
+| คืนแต่ `OcrResult.text` | คืน `PageArtifact` (geometry + confidence + versions) และ `RunRecord` |
+| confidence เป็นค่าเฉลี่ยระดับหน้า | เก็บ `confidence` + `geometricConfidence` ต่อบรรทัด |
+| `maxLines = 32` ทุกกรณี | realtime 32 / ภาพนิ่ง 200 (ภาพหน้าจอมีได้ 40+ แถว) |
+| อ่าน QR เฉพาะตอนสแกนสลิป | อ่าน QR ทุกภาพนิ่ง (realtime ข้าม เพื่อไม่ให้เปล่าประโยชน์) |
+| ไม่มีที่เก็บผล | `ocrlab/results/lab-*.json` (RunRecord เต็ม) + `corrections.jsonl` |
+| ไม่มี test ที่วัดคุณภาพ OCR | JVM unit test ของทุก stage ที่ไม่ต้องใช้ ML + lab บนเครื่อง

@@ -1,6 +1,7 @@
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.serialization")
 }
 
 android {
@@ -11,8 +12,8 @@ android {
         applicationId = "com.aksonocr.scan"
         minSdk = 24
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
         // Nothing here may talk to the network: the whole pipeline is offline.
         buildConfigField("boolean", "OFFLINE_ONLY", "true")
     }
@@ -83,6 +84,12 @@ dependencies {
 
     // ONNX Runtime for the Thai recognizer (rec.onnx).
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
+
+    // ZXing core only (no camera/embedded view): decodes the slip QR from a Bitmap.
+    implementation("com.google.zxing:core:3.5.3")
+
+    // Pipeline artifacts, lab cases and results are JSON.
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
 
     // Coroutines
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")

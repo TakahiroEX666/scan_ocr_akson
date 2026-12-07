@@ -14,6 +14,13 @@ import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import java.io.Closeable
 
+/** Result of one detection pass: boxes, and why they might be missing. */
+data class DetectionResult(
+    val boxes: List<LineBox> = emptyList(),
+    /** Non-null when ML Kit itself failed (as opposed to "this image has no text"). */
+    val failure: String? = null,
+)
+
 /**
  * **Detection only.** ML Kit is used purely to find the bounding box of every text line.
  *
@@ -21,6 +28,9 @@ import java.io.Closeable
  * intentionally never returned: Thai recognition is the job of `rec.onnx`. Using the
  * bundled Latin recognizer keeps the download/unbundled-model question out of scope while
  * still giving us line geometry.
+ *
+ * A failure is reported instead of being swallowed: "no text" and "the detector died" lead to
+ * completely different fixes, and the pipeline wants to record which one happened.
  */
 class MlKitTextDetector : Closeable {
 
@@ -29,13 +39,13 @@ class MlKitTextDetector : Closeable {
 
     /**
      * @param bitmap an **upright** bitmap (rotation already applied).
-     * @return line bounding boxes in bitmap pixel coordinates, at most [maxLines].
+     * @param maxLines cap for this pass; stills and screenshots need far more than a frame.
      */
     suspend fun detectLineBoxes(
         bitmap: Bitmap,
         maxLines: Int = DEFAULT_MAX_LINES,
-    ): List<LineBox> = withContext(Dispatchers.Default) {
-        val boxes = ArrayList<LineBox>(maxLines)
+    ): DetectionResult = withContext(Dispatchers.Default) {
+        val boxes = ArrayList<LineBox>(maxLines.coerceAtMost(256))
         try {
             val image = InputImage.fromBitmap(bitmap, 0)
             val text: Text = recognizer.process(image).await()
@@ -46,15 +56,16 @@ class MlKitTextDetector : Closeable {
                     val rect = line.boundingBox ?: continue
                     if (rect.width() <= 0 || rect.height() <= 0) continue
                     boxes += LineBox(rect.left, rect.top, rect.right, rect.bottom)
-                    if (boxes.size >= maxLines) return@withContext boxes
+                    if (boxes.size >= maxLines) return@withContext DetectionResult(boxes)
                 }
             }
+            DetectionResult(boxes)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
             Log.w(TAG, "ML Kit detection ล้มเหลว", error)
+            DetectionResult(boxes, failure = error.message ?: error.javaClass.simpleName)
         }
-        boxes
     }
 
     override fun close() {

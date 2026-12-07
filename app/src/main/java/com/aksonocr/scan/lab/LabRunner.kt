@@ -1,0 +1,245 @@
+package com.aksonocr.scan.lab
+
+import android.content.Context
+import android.net.Uri
+import android.os.Build
+import com.aksonocr.scan.data.OcrRepository
+import com.aksonocr.scan.data.model.ModelRepository
+import com.aksonocr.scan.domain.ScanMode
+import com.aksonocr.scan.pipeline.Decision
+import com.aksonocr.scan.pipeline.FinancePipeline
+import com.aksonocr.scan.pipeline.RunRecord
+import com.aksonocr.scan.pipeline.TextMetrics
+import com.aksonocr.scan.util.BitmapLoader
+import com.aksonocr.scan.util.BitmapUtils
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.io.File
+import java.security.MessageDigest
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/** One field compared against the case's expectation. */
+@Serializable
+data class FieldScore(
+    val field: String,
+    val expected: String? = null,
+    val actual: String? = null,
+    val match: Boolean = false,
+)
+
+/**
+ * The result of one lab case.
+ *
+ * It carries the whole [RunRecord], so a failing case can be inspected (and re-parsed) without
+ * re-running the model, and "accept as golden" can write the expectation straight from a result
+ * file.
+ */
+@Serializable
+data class CaseScore(
+    val caseId: String,
+    val message: String? = null,
+    val durationMs: Long = 0L,
+    val docType: String? = null,
+    val docTypeExpected: String? = null,
+    val docTypeMatch: Boolean? = null,
+    val fields: List<FieldScore> = emptyList(),
+    val cer: Float? = null,
+    val decision: String? = null,
+    /** True when a wrong amount would have been written to the ledger without asking. */
+    val unsafe: Boolean = false,
+    val reasons: List<String> = emptyList(),
+    val recordCount: Int = 0,
+    val run: RunRecord? = null,
+)
+
+/** The whole run, plus the aggregates the lab gates on. */
+@Serializable
+data class LabSummary(
+    val createdAtEpochMs: Long = 0L,
+    val cases: List<CaseScore> = emptyList(),
+    val fieldAccuracy: Map<String, Float> = emptyMap(),
+    val averageCer: Float? = null,
+    val unsafeCount: Int = 0,
+    val autoOkCount: Int = 0,
+    val draftCount: Int = 0,
+    val rejectCount: Int = 0,
+    val modelVersion: String = "",
+    val pipelineVersion: String = FinancePipeline.VERSION,
+    val device: String = "",
+)
+
+/**
+ * Runs the real pipeline (ML Kit + ONNX + finance stages) over the case folders and scores the
+ * result field by field.
+ *
+ * This is the harness the project gates on (`docs/LAB.md`): a change is good only when
+ * [LabSummary.fieldAccuracy] goes up and [LabSummary.unsafeCount] stays at zero.
+ */
+class LabRunner(
+    private val context: Context,
+    private val repository: OcrRepository,
+    private val modelRepository: ModelRepository,
+) {
+
+    private val json = Json {
+        prettyPrint = true
+        encodeDefaults = true
+        ignoreUnknownKeys = true
+    }
+
+    suspend fun runOne(labCase: LabCase): CaseScore {
+        val startedAt = System.currentTimeMillis()
+        val imageBytes = runCatching { labCase.image.readBytes() }.getOrNull()
+            ?: return CaseScore(caseId = labCase.id, message = "อ่านไฟล์ภาพไม่ได้")
+        val hash = sha256Hex(imageBytes)
+        val bitmap = runCatching { BitmapLoader.load(context, Uri.fromFile(labCase.image)) }
+            .getOrNull()
+            ?: return CaseScore(caseId = labCase.id, message = "decode ภาพไม่ได้")
+
+        val result = try {
+            repository.recognize(
+                bitmap = bitmap,
+                mode = ScanMode.DOCUMENT,
+                upsideDownCheck = true,
+                useRoi = false,
+                viewAspect = 0f,
+                readQr = true,
+            )
+        } catch (error: Exception) {
+            return CaseScore(
+                caseId = labCase.id,
+                message = "pipeline ล้มเหลว: ${error.message ?: error.javaClass.simpleName}",
+                durationMs = System.currentTimeMillis() - startedAt,
+            )
+        } finally {
+            BitmapUtils.safeRecycle(bitmap)
+        }
+
+        val run = result.run
+        val decided = run?.records?.firstOrNull()
+        val record = decided?.record
+        val expected = labCase.expected
+        val fields = ArrayList<FieldScore>()
+
+        if (expected != null && expected.records.isNotEmpty()) {
+            val exp = expected.records.first()
+            fields += compareText("amount", exp.amountSatang?.toString(), record?.amount?.satang?.toString())
+            fields += compareText("date", exp.dateIso, record?.dateIso?.value)
+            fields += compareText("kind", exp.kind, record?.kind?.name)
+            fields += comparePayee("payee", exp.payee, record?.payee?.value)
+            fields += compareText("ref", exp.ref, record?.ref?.value)
+            fields += compareText("decision", exp.decision, decided?.decision?.name)
+        }
+
+        return CaseScore(
+            caseId = labCase.id,
+            durationMs = System.currentTimeMillis() - startedAt,
+            docType = run?.docType?.name,
+            docTypeExpected = expected?.docType,
+            docTypeMatch = expected?.docType?.let { it == run?.docType?.name },
+            fields = fields,
+            cer = TextMetrics.cer(expected?.ocrText, result.text),
+            decision = decided?.decision?.name,
+            unsafe = run?.unsafeAutoOk == true,
+            reasons = decided?.reasons?.map { it.name } ?: emptyList(),
+            recordCount = run?.records?.size ?: 0,
+            run = run?.copy(inputHash = hash),
+            message = if (run == null) "ยังไม่มีผลจาก pipeline" else null,
+        )
+    }
+
+    suspend fun runAll(
+        cases: List<LabCase>,
+        onCase: (CaseScore) -> Unit = {},
+    ): LabSummary {
+        val scores = ArrayList<CaseScore>(cases.size)
+        for (case in cases) {
+            val score = runOne(case)
+            scores += score
+            onCase(score)
+        }
+        val withExpectations = scores.filter { it.fields.isNotEmpty() }
+        val accuracy = withExpectations
+            .flatMap { it.fields }
+            .groupBy { it.field }
+            .mapValues { (_, fieldScores) ->
+                fieldScores.count { it.match }.toFloat() / fieldScores.size.toFloat()
+            }
+        val cers = scores.mapNotNull { it.cer }
+
+        return LabSummary(
+            createdAtEpochMs = System.currentTimeMillis(),
+            cases = scores,
+            fieldAccuracy = accuracy,
+            averageCer = if (cers.isEmpty()) null else cers.average().toFloat(),
+            unsafeCount = scores.count { it.unsafe },
+            autoOkCount = scores.count { it.decision == Decision.AUTO_OK.name },
+            draftCount = scores.count { it.decision == Decision.DRAFT.name },
+            rejectCount = scores.count { it.decision == Decision.REJECT.name },
+            modelVersion = modelRepository.modelVersionText(),
+            device = deviceLabel(),
+        )
+    }
+
+    /** Writes the run to `ocrlab/results/lab-<timestamp>.json`; returns the file. */
+    fun export(summary: LabSummary, resultsDirectory: File): File? = try {
+        resultsDirectory.mkdirs()
+        val name = "lab-" + SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date()) + ".json"
+        val file = File(resultsDirectory, name)
+        file.writeText(json.encodeToString(LabSummary.serializer(), summary))
+        file
+    } catch (error: Throwable) {
+        null
+    }
+
+    /** Builds an `expect.json` from a finished run ("accept as golden"). */
+    fun expectedFrom(run: RunRecord): ExpectedCase = ExpectedCase(
+        docType = run.docType.name,
+        records = run.records.map { decided ->
+            ExpectedRecord(
+                amountSatang = decided.record.amount.satang,
+                dateIso = decided.record.dateIso.value,
+                kind = decided.record.kind.name,
+                payee = decided.record.payee.value,
+                ref = decided.record.ref.value,
+                decision = decided.decision.name,
+            )
+        },
+        ocrText = run.page.text,
+        note = "accepted ${SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date())}",
+    )
+
+    private fun deviceLabel(): String =
+        "${Build.MANUFACTURER} ${Build.MODEL} / Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})"
+
+    private fun compareText(field: String, expected: String?, actual: String?): FieldScore {
+        val expectedValue = expected?.trim()
+        val actualValue = actual?.trim()
+        val match = when {
+            expectedValue == null -> false
+            else -> expectedValue.equals(actualValue, ignoreCase = true)
+        }
+        return FieldScore(field = field, expected = expectedValue, actual = actualValue, match = match)
+    }
+
+    private fun comparePayee(field: String, expected: String?, actual: String?): FieldScore {
+        val similarity = TextMetrics.similarity(expected, actual)
+        return FieldScore(
+            field = field,
+            expected = expected,
+            actual = actual,
+            // A payee is a name, not an id: 80 % of the folded characters is the same shop.
+            match = similarity != null && similarity >= PAYEE_MATCH_THRESHOLD,
+        )
+    }
+
+    private fun sha256Hex(bytes: ByteArray): String =
+        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
+    private companion object {
+        const val PAYEE_MATCH_THRESHOLD = 0.8f
+    }
+}

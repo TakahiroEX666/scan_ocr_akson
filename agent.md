@@ -159,3 +159,12 @@ UI ที่ต้องการ:
  - อย่าลืมตรวจสอบความถูกต้องของโค้ดด้วย
  - เรื่อง assets ให้ user ใส่เองภายใน external storage เท่านั้นจะไม่มีการใส่ assets ไว้ตั้งแต่แรก แต่ถ้าอยากได้ข้อมูล AksornOCR ให้ดูจากลิงค์นี้ https://huggingface.co/Remtir/AksonOCR-Lite/tree/main
  - ถ้าตรงไหนไม่เข้าใจหรือสับสน Requirements บางอย่างให้ใช้ Tool Question ถามได้ตลอดเพื่อความเข้าใจตรงกัน
+
+---
+
+## อัปเดต v1.1.0 (เปลี่ยนจากกฎเดิมข้างบนโดยตั้งใจ)
+
+- โมเดลถูก **bundle ใน `assets/akson_ocr/`** (Apache-2.0) เพื่อให้ติดตั้งแล้วสแกนได้ทันที
+  โดยยังเปิดทางให้ไฟล์ที่ผู้ใช้ "import" ทับได้ (`docs/MODELS.md`)
+- เพิ่ม **finance pipeline** (PageArtifact → record → safety decision) — `docs/PIPELINE.md`
+- เพิ่ม **OCR Lab** สำหรับวัดผลต่อ field บนเครื่องจริง — `docs/LAB.md`

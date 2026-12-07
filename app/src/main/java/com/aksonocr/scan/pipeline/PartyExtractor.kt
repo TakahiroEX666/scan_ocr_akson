@@ -1,0 +1,182 @@
+package com.aksonocr.scan.pipeline
+
+/**
+ * Party extraction from the *geometry* of a slip.
+ *
+ * Labels alone are not enough: K PLUS, Dime! and Krungthai NEXT all print the sender above a
+ * masked account number and the receiver under the next one, with no label in sight. So the
+ * masked account number is the anchor:
+ *
+ * ```
+ * นางสาวสมหญิง ใจดี              <- sender (above the first mask)
+ * XXX-XXX-1234-X                 <- sender account
+ * บริษัท ปุ๊ เรือสำเภา จำกัด        <- receiver (between the two masks)
+ * XXX-XXX-5678-X                 <- receiver account
+ * ```
+ *
+ * A merchant QR prints its product and the shop in parentheses (`SCB มณี SHOP (ปุ๊ เรือสำเภา)`),
+ * which is unwrapped here so the ledger records the shop, not the product.
+ */
+object PartyExtractor {
+
+    /** `XXX-XXX-1234-X`, `xxx-x-x5678-x`, `•••• 1234`. */
+    val MASKED_ACCOUNT = Regex("""(?i)(?:[x*•]{2,}[-\sx*•]*|[x*•]-)(\d{3,4})(?:-[\dx*•])?""")
+
+    /** A Thai mobile number printed under a top-up biller. */
+    val PHONE = Regex("""0\d{2}-\d{3}-\d{4}""")
+
+    /** Labels a slip may print instead of (or in addition to) the positional layout. */
+    val SENDER_LABELS = listOf("จาก", "ผู้โอน", "ต้นทาง", "from", "sender")
+    val RECEIVER_LABELS = listOf("ไปยัง", "ถึง", "ผู้รับ", "ปลายทาง", "to", "receiver", "payee")
+    val MEMO_LABELS = listOf("บันทึกช่วยจำ", "หมายเหตุ", "memo", "note", "remark")
+
+    /** Words that can never be a person or a shop. */
+    val NAME_REJECT = listOf(
+        "ธนาคาร", "bank", "promptpay", "พร้อมเพย์", "kbank", "k plus", "kplus", "scb", "ktb",
+        "ttb", "bbl", "krungthai", "krungsri", "gsb", "baac", "dime", "oime", "make",
+        "scan for", "scan to verify", "verify slip", "ตรวจสอบสลิป", "สแกนเพื่อตรวจสอบ",
+        "transfer completed", "payment completed", "โอนเงินสำเร็จ", "ชำระเงินสำเร็จ",
+        "top up completed", "เติมเงินสำเร็จ", "slip id", "transaction id", "เลขที่รายการ",
+        "amount", "จำนวนเงิน", "fee", "ค่าธรรมเนียม", "thb", "บาท",
+    )
+
+    /** Merchant QR products. The shop's own name is printed inside the parentheses after one. */
+    val MERCHANT_PRODUCTS = listOf(
+        "SCB มณี SHOP", "SCB แม่มณี", "แม่มณี", "K SHOP", "KShop", "ถุงเงิน",
+        "Krungthai ถุงเงิน", "TrueMoney Shop", "BBL Merchant",
+    )
+
+    data class Result(
+        val sender: TextField = TextField.EMPTY,
+        val receiver: TextField = TextField.EMPTY,
+        val accountLast4: TextField = TextField.EMPTY,
+        val merchantName: TextField = TextField.EMPTY,
+    )
+
+    fun extract(lines: List<String>): Result {
+        if (lines.isEmpty()) return Result()
+        val masked = lines.mapIndexedNotNull { index, line ->
+            MASKED_ACCOUNT.find(line)?.let { match ->
+                index to match.groupValues[1].takeIf { it.length == 4 }
+            }
+        }
+        val merchant = merchantPayee(lines)
+        val labelledSender = labelledName(lines, SENDER_LABELS)
+        val labelledReceiver = labelledName(lines, RECEIVER_LABELS)
+
+        if (masked.isEmpty()) {
+            return Result(
+                sender = labelledSender,
+                receiver = labelledReceiver.takeUnless { it.isEmpty } ?: merchant,
+                merchantName = merchant,
+            )
+        }
+
+        val (firstIndex, firstLast4) = masked.first()
+        val positionalSender = (firstIndex - 1 downTo maxOf(0, firstIndex - 4))
+            .firstNotNullOfOrNull { index -> cleanedName(lines[index], index) }
+
+        val positionalReceiver = if (masked.size >= 2) {
+            val secondIndex = masked[1].first
+            val between = (firstIndex + 1 until secondIndex).map { it to lines[it] }
+            between.firstNotNullOfOrNull { (index, line) -> cleanedName(line, index) }
+        } else {
+            // Single mask (payment / top-up): the merchant lines follow the account.
+            (firstIndex + 1 until minOf(lines.size, firstIndex + 5))
+                .firstNotNullOfOrNull { index ->
+                    val line = lines[index]
+                    if (ThaiText.containsAnyFolded(line, AmountParser.AMOUNT_LABELS) ||
+                        ThaiText.containsAnyFolded(line, MEMO_LABELS)
+                    ) {
+                        null
+                    } else {
+                        cleanedName(line, index)
+                    }
+                }
+        }
+
+        return Result(
+            sender = labelledSender.takeUnless { it.isEmpty } ?: positionalSender ?: TextField.EMPTY,
+            receiver = labelledReceiver.takeUnless { it.isEmpty }
+                ?: positionalReceiver
+                ?: merchant,
+            accountLast4 = firstLast4?.let { last4 ->
+                TextField(last4, Provenance(FieldSource.MASKED_ANCHOR, confidence = 0.9f, lineIndex = firstIndex))
+            } ?: TextField.EMPTY,
+            merchantName = merchant,
+        )
+    }
+
+    /** The shop inside `PRODUCT (shop name)`, if the page prints one. */
+    fun merchantPayee(lines: List<String>): TextField {
+        for ((index, rawLine) in lines.withIndex()) {
+            val line = ThaiText.normalize(rawLine)
+            val folded = ThaiText.fold(line)
+            val printsProduct = MERCHANT_PRODUCTS.any { product ->
+                ThaiText.fold(product).let { foldedProduct ->
+                    foldedProduct.isNotEmpty() && folded.contains(foldedProduct)
+                }
+            }
+            if (!printsProduct) continue
+            val open = line.indexOf('(')
+            if (open < 0) continue
+            val close = line.lastIndexOf(')')
+            if (close <= open + 1) continue
+            val inner = line.substring(open + 1, close).trim()
+            if (inner.length < 2) continue
+            return TextField(
+                value = inner,
+                provenance = Provenance(FieldSource.PROFILE_RULE, confidence = 0.85f, lineIndex = index),
+            )
+        }
+        return TextField.EMPTY
+    }
+
+    /** `จาก นางสาวสมหญิง` / `From: SOMYING` -> the name after the label. */
+    fun labelledName(lines: List<String>, labels: List<String>): TextField {
+        for ((index, rawLine) in lines.withIndex()) {
+            val line = ThaiText.normalize(rawLine)
+            for (label in labels) {
+                val lowerLine = line.lowercase()
+                val lowerLabel = label.lowercase()
+                val at = lowerLine.indexOf(lowerLabel)
+                if (at < 0) continue
+                val remainder = line.substring(at + label.length)
+                    .trimStart(' ', ':', '-', '\t')
+                val inline = cleanedName(remainder, index)
+                if (inline != null && inline.value != null) return inline
+                // The name is on the next line.
+                val next = lines.getOrNull(index + 1) ?: continue
+                cleanedName(next, index + 1)?.let { if (it.value != null) return it }
+            }
+        }
+        return TextField.EMPTY
+    }
+
+    /**
+     * Cleans one candidate line into a name, or null when the line cannot be a name.
+     *
+     * @param lineIndex used for provenance only.
+     */
+    fun cleanedName(line: String, lineIndex: Int): TextField? {
+        val normalized = ThaiText.normalize(line)
+        if (normalized.isEmpty()) return null
+        if (MASKED_ACCOUNT.containsMatchIn(normalized)) return null
+        if (PHONE.containsMatchIn(normalized)) return null
+        if (ThaiText.hasNoLetters(normalized)) return null
+        if (AmountParser.AMOUNT_LABELS.any { ThaiText.containsFolded(normalized, it) }) return null
+        if (AmountParser.EXCLUDED_LABELS.any { ThaiText.containsFolded(normalized, it) }) return null
+        if (NAME_REJECT.any { ThaiText.containsFolded(normalized, it) }) return null
+        // A line that is nothing but punctuation / bullets carries no name.
+        val letters = normalized.count { it.isLetter() }
+        if (letters < 2) return null
+        // Long digit runs are account or reference lines.
+        if (ThaiText.digitsOnly(normalized).length >= 8) return null
+
+        val confidence = if (ThaiText.hasThai(normalized)) 0.75f else 0.55f
+        return TextField(
+            value = normalized,
+            provenance = Provenance(FieldSource.MASKED_ANCHOR, confidence = confidence, lineIndex = lineIndex),
+        )
+    }
+}

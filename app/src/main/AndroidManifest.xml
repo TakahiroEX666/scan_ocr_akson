@@ -30,6 +30,13 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Debug-only test harness. Not exported: opened by long-pressing the debug line on
+             the result screen (and it refuses to run outside a debug build). -->
+        <activity
+            android:name=".ui.LabActivity"
+            android:exported="false"
+            android:label="OCR Lab" />
     </application>
 
 </manifest>

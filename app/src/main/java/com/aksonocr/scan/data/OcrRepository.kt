@@ -6,18 +6,30 @@ import android.util.Log
 import com.aksonocr.scan.BuildConfig
 import com.aksonocr.scan.data.detection.MlKitTextDetector
 import com.aksonocr.scan.data.model.ModelRepository
+import com.aksonocr.scan.data.qr.ZxingQrReader
 import com.aksonocr.scan.data.recognition.AksonRecognitionEngine
 import com.aksonocr.scan.data.recognition.RecognitionEngine
 import com.aksonocr.scan.domain.LineBox
 import com.aksonocr.scan.domain.OcrResult
 import com.aksonocr.scan.domain.RecognizedLine
 import com.aksonocr.scan.domain.ScanMode
+import com.aksonocr.scan.pipeline.BoxArtifact
+import com.aksonocr.scan.pipeline.ENGINE_AKSON_THAI
+import com.aksonocr.scan.pipeline.EngineVersions
+import com.aksonocr.scan.pipeline.FinancePipeline
+import com.aksonocr.scan.pipeline.LineArtifact
+import com.aksonocr.scan.pipeline.PIPELINE_VERSION
+import com.aksonocr.scan.pipeline.PageArtifact
+import com.aksonocr.scan.pipeline.StageError
+import com.aksonocr.scan.pipeline.ThaiText
 import com.aksonocr.scan.util.BitmapUtils
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.Closeable
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.ceil
@@ -26,7 +38,7 @@ import kotlin.math.sqrt
 /**
  * Single entry point of the OCR pipeline:
  *
- * ```
+ * ```text
  * upright Bitmap
  *   -> (realtime) crop the visible guide area + upscale so ML Kit sees big glyphs
  *   -> MlKitTextDetector      (bounding boxes only)
@@ -34,6 +46,9 @@ import kotlin.math.sqrt
  *   -> reading-order sort     (top->bottom, left->right per row)
  *   -> crop with OCR padding  (25 % above / 20 % below, 15 % sideways of the box height)
  *   -> AksonRecognitionEngine (rec.onnx, Thai recognition)
+ *   -> PageArtifact           (text + geometry + confidence + versions, serializable)
+ *   -> ZxingQrReader          (stills only) -> SlipQr TLV/CRC
+ *   -> FinancePipeline        (doc type, records, safety decision, reasons)
  *   -> OcrResult
  * ```
  *
@@ -45,15 +60,20 @@ import kotlin.math.sqrt
 class OcrRepository(
     private val modelRepository: ModelRepository,
     private val detector: MlKitTextDetector = MlKitTextDetector(),
+    private val qrReader: ZxingQrReader = ZxingQrReader(),
 ) : Closeable {
 
     @Volatile
     private var engine: AksonRecognitionEngine? = null
     private val engineLock = Any()
 
+    /** Cached `info` of the live engine, so a result can record which model produced it. */
+    @Volatile
+    private var engineInfo: String = ""
+
     /**
-     * A bitmap handed to ML Kit when the coroutine was cancelled mid-detection. `await()`
-     * does not cancel the underlying task, so the pixels must survive until the next pass.
+     * A bitmap handed to ML Kit when the coroutine was cancelled mid-detection. `await()` does
+     * not cancel the underlying task, so the pixels must survive until the next pass.
      */
     private val deferredLock = Any()
     private var deferredRecycle: Bitmap? = null
@@ -67,6 +87,9 @@ class OcrRepository(
 
     fun modelDirectoryPath(): String = modelRepository.modelDirectory().absolutePath
 
+    /** Human readable source of the model files ("bundled" / "imported"), for the UI. */
+    fun modelSourceText(): String = modelRepository.status().description
+
     /**
      * Runs detection + recognition on an **upright** bitmap.
      *
@@ -74,8 +97,10 @@ class OcrRepository(
      *   (stills only).
      * @param useRoi crop the visible guide area before detection. Use it for realtime
      *   frames, where the page occupies only part of the frame and its glyphs are small.
-     * @param viewAspect width / height of the preview view; used to work out which part of
-     *   the analysis frame the user actually sees (PreviewView uses centre-crop).
+     * @param viewAspect width / height of the preview view; used to work out which part of the
+     *   analysis frame the user actually sees (PreviewView uses centre-crop).
+     * @param readQr read the slip QR and run the finance pipeline. Realtime frames turn it off:
+     *   three frames a second must not pay for a QR scan and a parse they will throw away.
      */
     suspend fun recognize(
         bitmap: Bitmap,
@@ -83,34 +108,44 @@ class OcrRepository(
         upsideDownCheck: Boolean = false,
         useRoi: Boolean = false,
         viewAspect: Float = 0f,
+        readQr: Boolean = true,
     ): OcrResult = withContext(Dispatchers.Default + CoroutineName("ocr-pipeline")) {
         releaseDeferredRecycle()
 
         val startedAt = SystemClock.elapsedRealtime()
-        val maxLines = if (mode == ScanMode.ID_CARD) MAX_ID_CARD_LINES else MAX_DOCUMENT_LINES
+        val errors = ArrayList<StageError>()
+
+        // A still is one shot, so it may read far more lines than a live frame: a bank-app
+        // screenshot can easily hold 40+ rows, and the old 32 line cap silently dropped them.
+        val maxLines = if (useRoi) MAX_REALTIME_LINES else MAX_STILL_LINES
 
         // A full-frame retry doubles detector cost, so it is only done where it pays off:
         // still images (processed once) and ID cards (small, dense text).
         val allowFullFrameRetry = !useRoi || mode == ScanMode.ID_CARD
 
-        var boxes = runDetection(
+        val detectionStarted = SystemClock.elapsedRealtime()
+        var detection = runDetection(
             source = bitmap,
             mode = mode,
             useRoi = useRoi,
             targetWidth = REALTIME_DETECTION_TARGET_WIDTH,
             maxLines = maxLines,
             viewAspect = viewAspect,
-        ).boxes
+        )
+        var boxes = detection.boxes
+        detection.failure?.let { errors += StageError("detect", it) }
 
         if (boxes.isEmpty() && allowFullFrameRetry) {
-            boxes = runDetection(
+            detection = runDetection(
                 source = bitmap,
                 mode = mode,
                 useRoi = false,
                 targetWidth = FALLBACK_DETECTION_TARGET_WIDTH,
                 maxLines = maxLines,
                 viewAspect = viewAspect,
-            ).boxes
+            )
+            boxes = detection.boxes
+            detection.failure?.let { errors += StageError("detect-retry", it) }
         }
 
         // Upside-down photos: the Latin detector usually returns nothing for a rotated page,
@@ -134,6 +169,7 @@ class OcrRepository(
                         boxes = run.boxes.map { flip180(it, bitmap.width, bitmap.height) }
                         readUpsideDown = true
                     }
+                    run.failure?.let { errors += StageError("detect-180", it) }
                 } finally {
                     if (detectionCompleted) {
                         rotated.recycle()
@@ -145,11 +181,13 @@ class OcrRepository(
             }
         }
 
+        val detectMs = SystemClock.elapsedRealtime() - detectionStarted
         Log.d(
             TAG,
             "detect ${bitmap.width}x${bitmap.height} roi=$useRoi boxes=${boxes.size} flipped=$readUpsideDown",
         )
 
+        val recognizeStarted = SystemClock.elapsedRealtime()
         val ordered = LineAggregator.sortReadingOrder(boxes)
         val recognized = ArrayList<RecognizedLine>(ordered.size)
 
@@ -169,6 +207,7 @@ class OcrRepository(
                         confidence = recognition.confidence,
                         box = padded,
                         upsideDown = recognition.upsideDown,
+                        geometricConfidence = recognition.geometricConfidence,
                     )
                     recognized += line
                     if (BuildConfig.DEBUG) {
@@ -187,26 +226,87 @@ class OcrRepository(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                // One broken crop must never kill the whole scan.
+                // One broken crop must never kill the whole scan, but it must be recorded.
                 Log.w(TAG, "อ่านบรรทัดล้มเหลว box=$padded", error)
+                errors += StageError("recognize", "box=$padded: ${error.message ?: "unknown"}")
             } finally {
                 crop.recycle()
             }
         }
+        val recognizeMs = SystemClock.elapsedRealtime() - recognizeStarted
+
+        // The QR is machine readable, so it is read before anything is parsed. Realtime frames
+        // skip it: a live hint does not need an identity, and three QR scans a second is waste.
+        val qrStarted = SystemClock.elapsedRealtime()
+        val qrRaw = if (readQr) {
+            runCatching { qrReader.read(bitmap) }
+                .onFailure { errors += StageError("qr", it.message ?: "unknown") }
+                .getOrNull()
+        } else {
+            null
+        }
+        val qrMs = SystemClock.elapsedRealtime() - qrStarted
 
         val text = LineAggregator.join(recognized)
         val average = LineAggregator.averageConfidence(recognized)
-        val duration = SystemClock.elapsedRealtime() - startedAt
+        val totalMs = SystemClock.elapsedRealtime() - startedAt
+
+        val page = PageArtifact(
+            lines = recognized.map { line ->
+                LineArtifact(
+                    text = line.text,
+                    box = BoxArtifact.from(line.box),
+                    confidence = line.confidence,
+                    geometricConfidence = line.geometricConfidence,
+                    engineId = ENGINE_AKSON_THAI,
+                    upsideDown = line.upsideDown,
+                    normalized = ThaiText.normalize(line.text),
+                )
+            },
+            imageWidth = bitmap.width,
+            imageHeight = bitmap.height,
+            upsideDown = readUpsideDown,
+            qrRaw = qrRaw,
+            timingsMs = mapOf(
+                "detectMs" to detectMs,
+                "recognizeMs" to recognizeMs,
+                "qrMs" to qrMs,
+                "totalMs" to totalMs,
+            ),
+            errors = errors.toList(),
+            versions = EngineVersions(
+                recognizer = engineVersionText(),
+                detector = DETECTOR_ID,
+                preprocess = engineInfo.takeIf { it.isNotEmpty() } ?: "",
+                pipeline = PIPELINE_VERSION,
+            ),
+        )
+
+        // Parsing is pure and cheap, but only the still path pays for it.
+        val run = if (readQr) {
+            runCatching {
+                FinancePipeline.analyze(
+                    page = page,
+                    todayIso = todayIso(),
+                    ownerNames = emptyList(),
+                    createdAtEpochMs = System.currentTimeMillis(),
+                )
+            }.onFailure { errors += StageError("finance", it.message ?: "unknown") }.getOrNull()
+        } else {
+            null
+        }
+
         Log.d(
             TAG,
             String.format(
                 Locale.US,
-                "ocr %dx%d lines=%d avg=%.3f %dms",
+                "ocr %dx%d lines=%d avg=%.3f qr=%s %dms",
                 bitmap.width,
                 bitmap.height,
                 recognized.size,
                 average,
-                duration,
+                if (qrRaw == null) "none" else "yes",
+                totalMs,
             ),
         )
 
@@ -216,13 +316,19 @@ class OcrRepository(
             lines = recognized,
             averageConfidence = average,
             lowConfidence = recognized.isEmpty() || average < LOW_CONFIDENCE_THRESHOLD,
-            durationMs = duration,
+            durationMs = totalMs,
+            artifact = page,
+            run = run,
+            qrRaw = qrRaw,
         )
     }
 
     // ---------------------------------------------------------------- detection helpers
 
-    private class DetectionRun(val boxes: List<LineBox>)
+    private class DetectionRun(
+        val boxes: List<LineBox>,
+        val failure: String?,
+    )
 
     /**
      * Runs ML Kit on a (possibly cropped + upscaled) copy and returns boxes in the
@@ -240,9 +346,9 @@ class OcrRepository(
         var detectionFinished = false
         activeDetections.incrementAndGet()
         try {
-            val boxes = detector.detectLineBoxes(input.bitmap, maxLines)
+            val result = detector.detectLineBoxes(input.bitmap, maxLines)
             detectionFinished = true
-            return DetectionRun(boxes.map { input.mapToSource(it) })
+            return DetectionRun(result.boxes.map { input.mapToSource(it) }, result.failure)
         } finally {
             val remaining = activeDetections.decrementAndGet()
             when {
@@ -403,6 +509,7 @@ class OcrRepository(
         return synchronized(engineLock) {
             engine ?: createEngine().also {
                 engine = it
+                engineInfo = it.info
                 Log.i(TAG, "engine ready: ${it.info}")
             }
         }
@@ -425,6 +532,7 @@ class OcrRepository(
         synchronized(engineLock) {
             engine?.close()
             engine = null
+            engineInfo = ""
         }
     }
 
@@ -442,6 +550,11 @@ class OcrRepository(
         runCatching { detector.close() }
             .onFailure { Log.w(TAG, "ปิด ML Kit detector ไม่สำเร็จ", it) }
     }
+
+    private fun engineVersionText(): String =
+        "akson-thai/${modelRepository.modelVersionText()}"
+
+    private fun todayIso(): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
 
     companion object {
         private const val TAG = "OcrRepository"
@@ -467,10 +580,15 @@ class OcrRepository(
         const val MIN_DETECTED_LINE_HEIGHT = 6
         const val MIN_DETECTED_LINE_WIDTH = 10
 
-        const val MAX_DOCUMENT_LINES = 32
-        const val MAX_ID_CARD_LINES = 32
+        /** A live frame only needs the lines inside the guide. */
+        const val MAX_REALTIME_LINES = 32
+
+        /** A still may be a bank-app screenshot with 40+ transaction rows. */
+        const val MAX_STILL_LINES = 200
 
         /** Below this mean character probability the result is flagged "needs review". */
         const val LOW_CONFIDENCE_THRESHOLD = 0.75f
+
+        const val DETECTOR_ID = "mlkit-latin-detector/16.0.1"
     }
 }

@@ -14,6 +14,7 @@ import com.aksonocr.scan.domain.OcrResult
 import com.aksonocr.scan.domain.ScanMode
 import com.aksonocr.scan.domain.parser.ThaiIdCardParser
 import com.aksonocr.scan.domain.parser.ThaiIdChecksum
+import com.aksonocr.scan.lab.TrainingStore
 import com.aksonocr.scan.util.BitmapLoader
 import com.aksonocr.scan.util.BitmapUtils
 import kotlinx.coroutines.CancellationException
@@ -96,6 +97,7 @@ class OcrViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     modelReady = status.ready,
                     modelDirectory = status.directory.absolutePath,
+                    modelSource = status.description,
                     statusText = if (status.ready) {
                         getString(R.string.status_model_ready)
                     } else {
@@ -285,6 +287,8 @@ class OcrViewModel(application: Application) : AndroidViewModel(application) {
                     upsideDownCheck = false,
                     useRoi = true,
                     viewAspect = previewAspect,
+                    // A live hint never pays for a QR scan or a finance parse.
+                    readQr = false,
                 )
                 handleRealtimeResult(result)
             } catch (cancelled: CancellationException) {
@@ -409,6 +413,7 @@ class OcrViewModel(application: Application) : AndroidViewModel(application) {
             lowConfidence = result.lowConfidence,
             durationMs = result.durationMs,
             lineCount = result.lines.size,
+            run = result.run,
         )
         _events.tryEmit(UiEvent.OpenResult)
     }
@@ -424,6 +429,20 @@ class OcrViewModel(application: Application) : AndroidViewModel(application) {
         birthDate: String,
         address: String,
     ) {
+        // Every hand edit is a label. Capturing it here is what turns the app into a training
+        // loop instead of a demo (`docs/LAB.md`).
+        val previous = _resultState.value
+        val run = previous.run
+        if (run != null && rawText != previous.rawText) {
+            TrainingStore.appendCorrection(
+                directory = TrainingStore.labDirectory(getApplication<Application>()),
+                caseId = run.inputHash.ifEmpty { "live-${run.createdAtEpochMs}" },
+                field = "rawText",
+                parsed = previous.rawText,
+                corrected = rawText,
+                engineVersion = run.versions.recognizer,
+            )
+        }
         _resultState.update {
             it.copy(
                 rawText = rawText,

@@ -4,42 +4,48 @@ import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Log
+import com.aksonocr.scan.data.recognition.CharsetLoader
 import java.io.File
 import java.util.Locale
 
 /**
- * Resolves and imports the two model files the pipeline needs:
+ * Resolves the two model files the pipeline needs:
  *
  * ```
  * rec.onnx
  * rec_charset.json
  * ```
  *
- * The project does **not** ship the weights (agent.md: the user supplies them). They are
- * read from the app-specific external directory
+ * Two sources, in this order:
  *
- * ```
- * Android/data/com.aksonocr.scan/files/aksonocr/
- * ```
+ * 1. **Imported files** in the app-specific external directory
+ *    (`Android/data/com.aksonocr.scan/files/aksonocr/`), which a file manager / `adb push` can
+ *    fill, or the in-app picker copies into. This lets the model be swapped without a rebuild.
+ * 2. **Bundled assets** (`assets/akson_ocr/`), so a fresh install just works. The model is
+ *    Apache-2.0 (see `docs/MODELS.md`), which is why it may ship inside the APK.
  *
- * which the user can fill with any file manager / `adb push`, or imported at runtime with
- * the storage access framework picker (the app copies the picked stream into the same
- * directory, so there is only one source of truth).
- *
- * No `assets/` fallback and no network download: everything stays offline and local.
+ * No network path exists: nothing here downloads anything.
  */
 class ModelRepository(private val context: Context) {
 
+    /** Where the bytes came from; a lab result records it so two runs are comparable. */
+    enum class Source { IMPORTED, BUNDLED, MISSING }
+
     data class ModelStatus(
         val ready: Boolean,
+        val source: Source,
         val modelFile: File?,
         val charsetFile: File?,
         val directory: File,
     ) {
         val missingFiles: List<String>
-            get() = buildList {
-                if (modelFile?.isFile != true) add(MODEL_FILE_NAME)
-                if (charsetFile?.isFile != true) add(CHARSET_FILE_NAME)
+            get() = if (source == Source.MISSING) listOf(MODEL_FILE_NAME, CHARSET_FILE_NAME) else emptyList()
+
+        val description: String
+            get() = when (source) {
+                Source.IMPORTED -> "imported"
+                Source.BUNDLED -> "bundled"
+                Source.MISSING -> "missing"
             }
     }
 
@@ -48,7 +54,11 @@ class ModelRepository(private val context: Context) {
         data class Failure(val message: String) : ImportResult
     }
 
-    /** Directory that holds the model files; created on demand. */
+    /** Cached because computing it reads the bundled model once; re-computed after an import. */
+    @Volatile
+    private var cachedModelVersion: String? = null
+
+    /** Directory that holds imported model files; created on demand. */
     fun modelDirectory(): File {
         val external = context.getExternalFilesDir(DIRECTORY_NAME)
         val directory = external ?: File(context.filesDir, DIRECTORY_NAME)
@@ -60,10 +70,17 @@ class ModelRepository(private val context: Context) {
         val directory = modelDirectory()
         val model = File(directory, MODEL_FILE_NAME)
         val charset = File(directory, CHARSET_FILE_NAME)
+        val imported = model.isFile && charset.isFile
+        val bundled = !imported && hasBundledAssets()
         return ModelStatus(
-            ready = model.isFile && charset.isFile,
-            modelFile = model.takeIf { it.isFile },
-            charsetFile = charset.takeIf { it.isFile },
+            ready = imported || bundled,
+            source = when {
+                imported -> Source.IMPORTED
+                bundled -> Source.BUNDLED
+                else -> Source.MISSING
+            },
+            modelFile = model.takeIf { imported },
+            charsetFile = charset.takeIf { imported },
             directory = directory,
         )
     }
@@ -95,23 +112,78 @@ class ModelRepository(private val context: Context) {
                     return ImportResult.Failure("ไฟล์ \"$displayName\" ว่างหรือเสียหาย")
                 }
                 imported += targetName
-                Log.i(TAG, "imported $displayName -> ${target.absolutePath} (${target.length()} bytes)")
-            } catch (error: Throwable) {
+                Log.i(TAG, "imported $displayName -> ${target.absolutePath} (${target.length()} bytes)")            } catch (error: Throwable) {
                 Log.e(TAG, "import ล้มเหลว: $displayName", error)
                 return ImportResult.Failure("คัดลอกไฟล์ \"$displayName\" ไม่สำเร็จ: ${error.message}")
             }
         }
+        cachedModelVersion = null
         return ImportResult.Success(imported)
     }
 
     fun readModelBytes(): ByteArray {
-        val file = status().modelFile ?: throw IllegalStateException("ไม่พบไฟล์ $MODEL_FILE_NAME")
-        return file.readBytes()
+        val status = status()
+        status.modelFile?.let { return it.readBytes() }
+        return try {
+            context.assets.open(ASSET_MODEL).use { it.readBytes() }
+        } catch (error: Throwable) {
+            throw IllegalStateException(
+                "ไม่พบโมเดล $MODEL_FILE_NAME (ทั้งไฟล์ที่นำเข้าและใน assets)",
+                error,
+            )
+        }
     }
 
     fun readCharset(): List<String> {
-        val file = status().charsetFile ?: throw IllegalStateException("ไม่พบไฟล์ $CHARSET_FILE_NAME")
-        return com.aksonocr.scan.data.recognition.CharsetLoader.load(file)
+        val status = status()
+        status.charsetFile?.let { return CharsetLoader.load(it) }
+        val raw = try {
+            context.assets.open(ASSET_CHARSET).bufferedReader(Charsets.UTF_8).use { it.readText() }
+        } catch (error: Throwable) {
+            throw IllegalStateException(
+                "ไม่พบ $CHARSET_FILE_NAME (ทั้งไฟล์ที่นำเข้าและใน assets)",
+                error,
+            )
+        }
+        return CharsetLoader.parse(raw)
+    }
+
+    /**
+     * Short, human readable model identity for the lab and the pipeline version string. It is
+     * size based on purpose: hashing 4.5 MB on every scan would be wasteful, and a changed model
+     * file always changes its size in practice.
+     */
+    fun modelVersionText(): String {
+        cachedModelVersion?.let { return it }
+        val status = status()
+        val size = status.modelFile?.length() ?: bundledSizeBytes()
+        val text = "${status.description}/${size}B"
+        cachedModelVersion = text
+        return text
+    }
+
+    private fun bundledSizeBytes(): Long = try {
+        context.assets.open(ASSET_MODEL).use { stream ->
+            var total = 0L
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val read = stream.read(buffer)
+                if (read <= 0) break
+                total += read
+            }
+            total
+        }
+    } catch (error: Throwable) {
+        Log.w(TAG, "อ่านขนาดโมเดลใน assets ไม่ได้", error)
+        0L
+    }
+
+    private fun hasBundledAssets(): Boolean = try {
+        context.assets.open(ASSET_MODEL).close()
+        context.assets.open(ASSET_CHARSET).close()
+        true
+    } catch (error: Throwable) {
+        false
     }
 
     private fun targetNameFor(displayName: String): String? {
@@ -127,18 +199,21 @@ class ModelRepository(private val context: Context) {
         context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
             ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
     } catch (error: Throwable) {
-        Log.w(TAG, "อ่านชื่อไฟล์ไม่ได้", error)
+        Log.w(TAG, "อ่านชื่อไฟล์ไม่ได้: $uri", error)
         null
     }
 
     companion object {
         private const val TAG = "ModelRepository"
 
-        const val DIRECTORY_NAME = "aksonocr"
         const val MODEL_FILE_NAME = "rec.onnx"
         const val CHARSET_FILE_NAME = "rec_charset.json"
+        private const val DIRECTORY_NAME = "aksonocr"
 
-        /** The real rec.onnx is ~4.5 MB; anything this small is a broken copy. */
+        /** Bundled copy, shipped in the APK (Apache-2.0). */
+        private const val ASSET_MODEL = "akson_ocr/rec.onnx"
+        private const val ASSET_CHARSET = "akson_ocr/rec_charset.json"
+
         private const val MIN_FILE_BYTES = 1024L
     }
 }

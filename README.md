@@ -1,21 +1,44 @@
-# Akson OCR Scanner (offline Thai OCR)
+# Akson OCR Scanner (offline Thai OCR + finance records)
 
-แอป Android (Kotlin) สำหรับ OCR ภาษาไทยแบบ **ออฟไลน์ 100%**
+แอป Android (Kotlin) สำหรับ OCR ภาษาไทยแบบ **ออฟไลน์ 100%** และแปลงข้อความที่อ่านได้เป็น
+**รายการทางการเงิน** (สลิป / ใบเสร็จ / ภาพหน้าจอประวัติรายการ) พร้อมเหตุผลว่าทำไมถึงเชื่อ/ไม่เชื่อ
+
 สถาปัตยกรรมตาม `agent.md`:
 
 - **ML Kit Text Recognition v2 = ตัวหา Bounding Box เท่านั้น** — ข้อความที่ ML Kit ปล่อยออกมาถูกทิ้งทั้งหมด
-- **ONNX Runtime + `rec.onnx` (AksonOCR-Lite) = ตัวอ่านตัวอักษรไทย**
+- **ONNX Runtime + `rec.onnx` (AksonOCR-Lite) = ตัวอ่านตัวอักษรไทย** (bundle ไว้ใน `assets/`, Apache-2.0)
 - crop บรรทัดจาก Bitmap ต้นฉบับที่ตั้งตรงแล้ว → ส่งเข้า ONNX ทีละบรรทัด
+- **ZXing core = อ่านสลิป QR** (TLV + CRC-16) เพื่อยึดธนาคาร/เลขอ้างอิง/วันที่จากเครื่องอ่านได้จริง
 - ไม่มี cloud API, ไม่มี network permission, ไม่มี `INTERNET` ใน manifest
 
 ## ฟีเจอร์
 
 | โหมด | รายละเอียด |
 |---|---|
-| Camera OCR (realtime) | CameraX `PreviewView` + `ImageAnalysis` (bound 1600×1200, `STRATEGY_KEEP_ONLY_LATEST`), throttle ~3 fps, กรอบไกด์เอกสาร/บัตร + **crop ROI กลางภาพและ upscale ก่อนส่ง ML Kit**, ข้อความอ่านได้แสดงสดพร้อมจำนวนบรรทัด/confidence, ปุ่มไฟฉาย, ปุ่มสแกนภาพนิ่ง, ปุ่มแกลเลอรี |
-| ภาพนิ่ง / เอกสาร | Photo Picker หรือถ่ายภาพนิ่งในแอป → EXIF orientation → pipeline เดียวกัน (พร้อมเช็คบรรทัดกลับหัว 180°) |
-| บัตรประชาชน | parse เลข 13 หลัก (รองรับขีด/เว้นวรรค/OCR ที่เว้นทุกหลัก), ตรวจ checksum Mod 11, คำนำหน้า/ชื่อ-นามสกุล, วันเกิด (พ.ศ.), ที่อยู่, หน้า Result แก้ไขได้ + ปุ่มยืนยัน |
-| Auto-capture | อ่านเลขบัตรถูก checksum ติดกัน 3 เฟรม → ถ่ายภาพนิ่งอัตโนมัติ → เปิดหน้า Result |
+| Camera OCR (realtime) | CameraX `PreviewView` + `ImageAnalysis` (bound 1600×1200, `STRATEGY_KEEP_ONLY_LATEST`), throttle ~3 fps, กรอบไกด์เอกสาร/บัตร + crop ROI กลางภาพและ upscale ก่อนส่ง ML Kit, ข้อความอ่านได้แสดงสดพร้อมจำนวนบรรทัด/confidence, ปุ่มไฟฉาย, ปุ่มสแกนภาพนิ่ง, ปุ่มแกลเลอรี (ไม่คิด QR/parse เพื่อประหยัด) |
+| ภาพนิ่ง / เอกสาร / ภาพหน้าจอ | Photo Picker หรือถ่ายภาพนิ่งในแอป → EXIF orientation → pipeline เดียวกัน + QR + finance parse (สูงสุด 200 บรรทัด) |
+| **รายการทางการเงิน** | อ่านยอด/วันที่/คู่สัญญา/เลขอ้างอิง/ทิศทางเงิน → ตัดสิน `AUTO_OK / DRAFT / REJECT` พร้อม reason codes (`docs/PIPELINE.md`) |
+| **ใบเสร็จ** | total/subtotal/VAT/discount + line items และตรวจ `subtotal + VAT − discount = total` เป็นแหล่งยืนยันที่สอง |
+| **ภาพหน้าจอหลายรายการ** | `RowSegmenter` แยกตาม geometry → 1 ภาพ = N records |
+| บัตรประชาชน | parse เลข 13 หลัก + checksum Mod 11, ชื่อ, วันเกิด (พ.ศ.), ที่อยู่, หน้า Result แก้ไขได้ |
+| Auto-capture | อ่านเลขบัตรถูก checksum ติดกัน 3 เฟรม → ถ่ายภาพนิ่งอัตโนมัติ |
+| **OCR Lab (debug)** | corpus + metric ต่อ field + unsafe counter + accept-as-golden + export JSON (`docs/LAB.md`) |
+
+## Pipeline
+
+```
+Bitmap → ① DET/REC + QR → ② PageArtifact → ③ FinancePipeline → ④ RunRecord
+                                    (pure Kotlin: normalize → extract → classify → decide)
+```
+
+- `pipeline/Artifacts.kt` — `PageArtifact` (text + geometry + confidence + versions, `@Serializable`)
+- `pipeline/ThaiText.kt` — normalize/fold ภาษาไทย (เลขไทย→ASCII, zero-width, NFC, ช่องว่าง)
+- `pipeline/SlipQr.kt` — TLV + CRC-16/CCITT-FALSE (BOT mini-QR, TrueMoney, ปฏิเสธ PromptPay)
+- `pipeline/AmountParser.kt` / `DateExtractor.kt` / `PartyExtractor.kt` — field extraction
+- `pipeline/DocClassifier.kt` / `SlipProfiles.kt` — doc type + profile แบบ data-driven
+- `pipeline/RecordExtractor.kt` / `ReceiptExtractor.kt` / `RowSegmenter.kt` — records
+- `pipeline/SafetyGate.kt` — `AUTO_OK / DRAFT / REJECT` + `ReasonCode`
+- `pipeline/FinancePipeline.kt` — orchestrator (pure, ไม่มี Android)
 
 ## โครงสร้างโปรเจกต์
 
@@ -23,50 +46,47 @@
 app/src/main/java/com/aksonocr/scan/
 ├── MainActivity.kt                 # single-activity host (CameraFragment / ResultFragment)
 ├── ScanOcrApplication.kt
-├── domain/                         # pure Kotlin (unit-testable, ไม่มี Android import)
+├── domain/                         # pure Kotlin (unit-testable)
 │   ├── LineBox.kt  RecognizedLine.kt  OcrResult.kt  IdCardInfo.kt  ScanMode.kt
 │   └── parser/  ThaiIdChecksum.kt  ThaiDateParser.kt  ThaiIdCardParser.kt
+├── pipeline/                       # finance pipeline (pure Kotlin)
 ├── data/
-│   ├── OcrRepository.kt            # pipeline + lazy ONNX session
+│   ├── OcrRepository.kt            # DET + REC + QR + finance, lazy ONNX session
 │   ├── LineAggregator.kt           # เรียงบรรทัดบน→ล่าง, ซ้าย→ขวา
-│   ├── detection/MlKitTextDetector.kt      # ML Kit: bounding boxes only
-│   ├── recognition/AksonRecognitionEngine.kt  # ONNX Runtime, metadata-driven
-│   ├── recognition/LinePreprocessor.kt        # H=48, ความกว้างตามสัดส่วน, NCHW, BGR
-│   ├── recognition/CharsetLoader.kt           # rec_charset.json (ไม่พึ่ง JSON lib)
-│   ├── recognition/decode/                    # CTC greedy + seq2seq stub
-│   └── model/ModelRepository.kt               # SAF import + external files dir
-├── ui/  CameraFragment.kt  ResultFragment.kt  GuideOverlayView.kt  OcrViewModel.kt  OcrUiState.kt
+│   ├── detection/MlKitTextDetector.kt          # ML Kit: bounding boxes only
+│   ├── recognition/AksonRecognitionEngine.kt   # ONNX Runtime, metadata-driven
+│   ├── recognition/LinePreprocessor.kt         # H=48, NCHW, BGR (+ pure pixel math)
+│   ├── recognition/CharsetLoader.kt            # rec_charset.json (ไม่พึ่ง JSON lib)
+│   ├── recognition/decode/                     # CTC greedy + seq2seq stub
+│   ├── qr/ZxingQrReader.kt                     # ZXing core: Bitmap → QR string
+│   └── model/ModelRepository.kt                # imported file > bundled asset
+├── lab/                            # OCR Lab (cases, runner, metrics, corrections)
+├── ui/  CameraFragment.kt  ResultFragment.kt  LabActivity.kt  GuideOverlayView.kt
+│       OcrViewModel.kt  OcrUiState.kt
 └── util/ BitmapUtils.kt  ImageProxyConverter.kt  BitmapLoader.kt
 ```
 
-## สิ่งที่ต้องเตรียม (สำคัญ)
+## โมเดล (สำคัญ)
 
-โปรเจกต์นี้ **ไม่ฝังไฟล์โมเดลไว้ใน repo หรือใน `assets/`** ตามข้อกำหนดของโปรเจกต์
-ผู้ใช้ต้องนำเข้าเองตอนรันแอป:
-
-1. ดาวน์โหลด `rec.onnx` (~4.5 MB) และ `rec_charset.json` (~27.8 KB) จาก
-   <https://huggingface.co/Remtir/AksonOCR-Lite/tree/main> (Apache-2.0)
-2. เปิดแอป → กด **“นำเข้าโมเดล”** แล้วเลือกทั้งสองไฟล์ (หรือคัดลอกเข้าโฟลเดอร์
-   `Android/data/com.aksonocr.scan/files/aksonocr/` เองก็ได้)
-
-รายละเอียดทั้งหมดอยู่ใน [`docs/MODELS.md`](docs/MODELS.md)
-
-> แอปจะอ่าน metadata ของ ONNX เพื่อรู้ชื่อ input/output และ shape จริง (ไม่เดา)
-> และรองรับทั้ง input แบบ 1 และ 3 channel
+- `assets/akson_ocr/rec.onnx` (~4.5 MB) + `rec_charset.json` (~27.8 KB) **bundle ไว้แล้ว**
+- เปลี่ยนโมเดลได้โดยไม่ต้อง build: วางไฟล์ที่
+  `Android/data/com.aksonocr.scan/files/aksonocr/` (imported ชนะ bundled)
+- รายละเอียด + ลำดับความสำคัญ: [`docs/MODELS.md`](docs/MODELS.md) — โมเดล Apache-2.0
+  จาก <https://github.com/Remtir/AksonOCR-Lite>
 
 ## Build (GitHub Actions เท่านั้น — Manual)
 
 Workflow อยู่ที่ `.github/workflows/android-manual-build.yml` และตั้งใจให้:
 
 - trigger ด้วย **`workflow_dispatch` เท่านั้น** (ไม่มี `push`/`pull_request` trigger)
+- ตรวจว่ามีโมเดลใน `assets/akson_ocr/` ก่อน build
 - รัน `gradle testDebugUnitTest` + `assembleDebug` ด้วย Gradle 8.9 / JDK 17 ที่ workflow เตรียมให้
 - อัปโหลด APK และ test report เป็น artifact
 
 วิธีรัน: **Actions → Android Manual Build → Run workflow**
 
-ในเครื่อง local ถ้าจะ build เอง: ติดตั้ง Gradle 8.9+ / JDK 17 / Android SDK 35 แล้วรัน
-`gradle testDebugUnitTest assembleDebug` (repo นี้ไม่มี `gradlew`/`gradle-wrapper.jar`
-โดยตั้งใจ เพราะ CI เป็นผู้จัดหา Gradle ให้)
+local: ติดตั้ง Gradle 8.9+ / JDK 17 / Android SDK 35 แล้วรัน
+`gradle testDebugUnitTest assembleDebug` (repo นี้ไม่มี `gradlew` โดยตั้งใจ เพราะ CI เป็นผู้จัดหา Gradle)
 
 ## Unit tests
 
@@ -74,46 +94,35 @@ Workflow อยู่ที่ `.github/workflows/android-manual-build.yml` แ�
 gradle testDebugUnitTest
 ```
 
-- `ThaiIdChecksumTest` — Mod 11 checksum, การ normalize และ format
-- `CtcGreedyDecoderTest` — CTC greedy decode, collapse, blank, padding timesteps, logits vs softmax, cluster tokens
-- `ThaiIdCardParserTest` — regex parse เลขบัตร/ชื่อ/วันเกิด/ที่อยู่, checksum ผิด, ข้อความไม่ครบ
-- `ThaiDateParserTest` — วันที่ไทยแบบย่อ/เต็ม/ตัวเลข + พ.ศ. → ค.ศ.
-- `LineAggregatorTest` — การเรียงบรรทัด, padding box, join/average
-- `CharsetLoaderTest` — parser ของ `rec_charset.json`
+เดิม:
 
-## การ tune ที่ทำไปแล้ว (อ้างอิงแอป OpenJot ที่อ่านไทยได้แม่น)
+- `ThaiIdChecksumTest`, `ThaiIdCardParserTest`, `ThaiDateParserTest`
+- `CtcGreedyDecoderTest` — CTC greedy, collapse, blank, padding timesteps, cluster tokens
+- `CharsetLoaderTest`, `LineAggregatorTest`
+
+เพิ่มใน v1.1 (ทั้งหมดรันบน JVM ไม่ต้องมีเครื่อง):
+
+- `LinePreprocessorTest` — BGR order, normalisation, bucket 16, zero padding, fixed width
+- `ThaiTextTest` — เลขไทย→ASCII, zero-width, NFC, fold สำหรับเทียบ label ที่ OCR ใส่ช่องว่าง
+- `AmountParserTest` — satang, comma/period confusion, label scoring, เลขไทย, กัน reference/time
+- `DateExtractorTest` — ปี 2 หลัก (พ.ศ. ≥ 50), ISO มาก่อน numeric, วันในอนาคต, expiry
+- `SlipQrTest` — CRC-16 standard vector, BOT/TrueMoney, CRC 3 หลัก, ปฏิเสธ PromptPay
+- `RowSegmenterTest` — จัดแถวตาม geometry, ข้ามแถวยอดคงเหลือ
+- `SafetyGateTest` — ทุกเงื่อนไขที่บล็อก auto-import + `unsafeAutoOk`
+
+## OCR Lab (วัดผลจริงบนเครื่อง)
+
+`docs/LAB.md` — โฟลเดอร์ `ocrlab/cases/<id>/image.jpg + expect.json`, ปุ่ม Run all,
+metric ต่อ field (`amount/date/kind/payee/ref/decision`), `unsafe` (ต้องเป็น 0), export JSON
+
+## การ tune ที่ทำไปแล้ว (อ้างอิงแอปอ้างอิงที่อ่านไทยได้แม่น)
 
 - padding ก่อน rec: บน 25 % / ล่าง 20 % / ข้าง 15 % ของความสูง box, box สูงขั้นต่ำ 12 px
-  (สระบน/วรรณยุกต์ไทยไม่ถูกตัด) — เดิมใช้ 12 % สมมาตรทำให้วรรณยุกต์ขาด
-- ความกว้างสูงสุดที่ป้อนโมเดล 1600 px (เดิม 3200) เร็วขึ้นและตรงกับ reference
-- realtime: crop เฉพาะโซนกรอบ + upscale ให้ ML Kit เห็นตัวอักษรใหญ่ขึ้น ~1.4×,
-  ถ้ายังไม่พบ box จะลองรอบ 2 ด้วยเฟรมเต็ม + upscale 2×
-- resolution ของ `ImageAnalysis` เป็น bound 1600×1200 (CameraX เลือกขนาดที่รองรับให้เอง)
-  เพราะ 720p ทำให้บรรทัดไทยเหลือ ~14 px และ ML Kit มองไม่เห็น
-- parser บัตร: เลือกวันเกิดจากบรรทัด `เกิด…` (ไม่ใช่วันออกบัตร/หมดอายุที่อยู่แถวเดียวกัน)
-  และเลือกชื่อจากบรรทัด `ชื่อตัวและชื่อสกุล` ก่อนบรรทัด `ชื่อสกุลเดิม`
-- log ดีบัก (debug build): ขนาดเฟรม/rotation/จำนวน box/ข้อความ+confidence ต่อบรรทัด
-  ที่แท็ก `OcrRepository`, `CameraFragment`, `AksonRecognition`
-
-## ทำไมใช้ ViewBinding (ไม่ใช้ Compose)
-
-- โจทย์กำหนด `PreviewView` + overlay กรอบไกด์ ซึ่งเป็น View อยู่แล้ว — ไม่ต้องมี
-  `AndroidView` interop
-- ลด dependency/plugin (ไม่มี Compose Compiler plugin) → CI build เสถียรและเร็วขึ้น
-- ViewBinding ให้ type-safe binding โดยไม่ต้องมี findViewById และยังแยก layout/code ชัดเจน
-  ตามที่ต้องการ ("แยก responsibility ชัดเจน")
-- ถ้าจะย้ายไป Compose ภายหลัง: ViewModel/StateFlow/repository ไม่ต้องแก้เลย
-
-## ข้อจำกัด (ตามโมเดล)
-
-- โมเดลอ่านไทย+อังกฤษเท่านั้น ตัวเขียนมือ/ภาพมืด/เอียงมากจะแม่นน้อย
-- ถ้าผลลัพธ์ความมั่นใจเฉลี่ย < 0.75 หรือ parse ฟิลด์ไม่ครบ → หน้า Result ขึ้นสถานะ `needsReview`
-- ฟิลด์ที่ parse ได้เป็น heuristic (regex) ต้องให้ผู้ใช้ตรวจแก้ก่อนยืนยันเสมอ
-
-## เอกสารเพิ่มเติม
-
-- [`docs/MODELS.md`](docs/MODELS.md) — วิธีวางไฟล์โมเดล, การตรวจสอบ metadata, การนำเข้า
-- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — pipeline, เธรด, coordinate mapping, CTC, การปรับเป็น seq2seq
+- ความกว้างสูงสุดที่ป้อนโมเดล 1600 px และปัดขึ้นเป็น multiple ของ 16
+- realtime: crop เฉพาะโซนกรอบ + upscale ให้ ML Kit เห็นตัวอักษรใหญ่ขึ้น ~1.4×
+- resolution ของ `ImageAnalysis` เป็น bound 1600×1200 เพราะ 720p ทำให้บรรทัดไทยเหลือ ~14 px
+- ภาพนิ่ง: `inSampleSize` เลือกให้พอดี 2400 px (ไม่ decode ใหญ่เกินแล้วค่อยย่อ)
+- parser บัตร: เลือกวันเกิดจากบรรทัด `เกิด…`, เลือกชื่อจาก `ชื่อตัวและชื่อสกุล`
 
 ## License
 

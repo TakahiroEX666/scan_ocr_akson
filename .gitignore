@@ -12,12 +12,14 @@ captures/
 *.iml
 .DS_Store
 
-# Model weights: never commit them, they are supplied by the user at runtime
-# (see docs/MODELS.md). Only the sample charset placeholder is tracked.
-app/src/main/assets/*.onnx
-app/src/main/assets/rec_charset.json
+# Model weights are bundled in assets/akson_ocr/ (Apache-2.0, see docs/MODELS.md).
+# A build that commits the model must keep both files; everything else is still ignored.
 *.onnx
+!app/src/main/assets/akson_ocr/rec.onnx
+*.tflite
+*.ort
 
-# CI output
+# Lab output (case images are personal test data: never commit them)
 *.apk
 *.aab
+ocrlab/

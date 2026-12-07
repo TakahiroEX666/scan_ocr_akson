@@ -49,8 +49,10 @@ object BitmapLoader {
     private fun calculateInSampleSize(width: Int, height: Int, maxDimension: Int): Int {
         val longest = maxOf(width, height)
         var sampleSize = 1
-        // Stop at ~2x the target: the remaining difference is handled by BitmapUtils.scaleDown.
-        while (longest / sampleSize > maxDimension * 2 && sampleSize < 32) {
+        // Pick the smallest power of two that already fits the target. Decoding at 2x the target
+        // and scaling down afterwards (the previous rule) costs 4x the memory for no extra detail
+        // and is what makes a 12 MP camera photo a 48 MB allocation.
+        while (longest / sampleSize > maxDimension && sampleSize < 32) {
             sampleSize *= 2
         }
         return sampleSize
