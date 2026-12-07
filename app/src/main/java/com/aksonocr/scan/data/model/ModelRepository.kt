@@ -69,7 +69,7 @@ class ModelRepository(private val context: Context) {
     }
 
     /** Copies every picked document into [modelDirectory], renaming by extension. */
-    fun import(uris: List<Uri>): ImportResult {
+    fun importFiles(uris: List<Uri>): ImportResult {
         if (uris.isEmpty()) return ImportResult.Failure("ไม่ได้เลือกไฟล์")
         val directory = modelDirectory()
         if (!directory.exists() && !directory.mkdirs()) {
