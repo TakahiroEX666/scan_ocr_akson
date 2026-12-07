@@ -78,13 +78,19 @@ class AksonRecognitionEngine(
         inputName = metadata.inputName
         outputName = metadata.outputName
         inputShape = metadata.inputShape
-        preprocessor = LinePreprocessor(
-            inputHeight = metadata.height,
-            channels = metadata.channels,
-            maxInputWidth = metadata.maxWidth,
-            fixedTensorWidth = metadata.fixedWidth,
-        )
-        decoder = decoderFactory(charset, blankIndex)
+        try {
+            preprocessor = LinePreprocessor(
+                inputHeight = metadata.height,
+                channels = metadata.channels,
+                maxInputWidth = metadata.maxWidth,
+                fixedTensorWidth = metadata.fixedWidth,
+            )
+            decoder = decoderFactory(charset, blankIndex)
+        } catch (error: Throwable) {
+            runCatching { session.close() }
+            runCatching { sessionOptions.close() }
+            throw error
+        }
 
         info = buildString {
             append("rec.onnx input=").append(inputName)
@@ -139,7 +145,7 @@ class AksonRecognitionEngine(
                         throw IllegalStateException("output ของ rec.onnx ไม่ใช่ tensor")
                     }
 
-                    val outputShape = output.info.shape
+                    val outputShape = output.getInfo().shape
                     val timesteps: Array<FloatArray> = when (outputShape.size) {
                         3 -> {
                             @Suppress("UNCHECKED_CAST")
