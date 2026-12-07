@@ -65,13 +65,14 @@ class CtcGreedyDecoderTest {
     @Test
     fun `timesteps over the zero padding are ignored`() {
         val scores = arrayOf(
-            probabilityRow(1),
-            probabilityRow(3),
-            probabilityRow(4), // only exists because the input was right padded
+            probabilityRow(1), // ก
+            probabilityRow(3), // า
+            probabilityRow(4), // บ - only exists because the input was right padded
         )
 
-        assertEquals("กบ", decoder.decode(scores, validSteps = 2).text)
-        assertEquals("กา", decoder.decode(scores, validSteps = 1).text)
+        assertEquals("กา", decoder.decode(scores, validSteps = 2).text)
+        assertEquals("กาบ", decoder.decode(scores, validSteps = 3).text)
+        assertEquals("ก", decoder.decode(scores, validSteps = 1).text)
     }
 
     @Test
