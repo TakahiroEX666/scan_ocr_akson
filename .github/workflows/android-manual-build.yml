@@ -32,9 +32,6 @@ concurrency:
   group: android-manual-build-${{ github.ref }}
   cancel-in-progress: false
 
-env:
-  GRADLE_USER_HOME: ${{ github.workspace }}/.gradle
-
 jobs:
   build:
     name: Unit tests + assemble debug APK
