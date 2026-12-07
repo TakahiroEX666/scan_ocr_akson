@@ -8,7 +8,7 @@ CameraX ImageAnalysis (RGBA_8888, bound 1600x1200, KEEP_ONLY_LATEST)
         ▼
    upright Bitmap ──────────────────────────────────────────────┐
         │                                                       │
-        │  (realtime) centred ROI 92 % + upscale → ~1600 px      │  (ภาพนิ่ง: BitmapLoader
+        │  (realtime) centred guide ROI 86 % + upscale → ~1600 px │  (ภาพนิ่ง: BitmapLoader
         │  ML Kit Text Recognition v2 (DEFAULT_OPTIONS)          │   + EXIF orientation)
         │  InputImage.fromBitmap(detectionInput, 0)              │
         ▼                                                       │
@@ -142,8 +142,9 @@ val engine = AksonRecognitionEngine(
 
 | จุด | แอปอ้างอิง | โปรเจกต์นี้ (หลังปรับ) |
 |---|---|---|
-| ขนาดภาพเข้า ML Kit | ภาพที่ย่อให้ ≤1400 px และตัวอักษรกินเกือบเต็มภาพ | crop ROI 92 % กลางภาพ + upscale ให้กว้าง ~1600 px |
+| ขนาดภาพเข้า ML Kit | ภาพที่ย่อให้ ≤1400 px และตัวอักษรกินเกือบเต็มภาพ | crop ROI 86 % กลางภาพ (A4 portrait / บัตร 1.586:1) + upscale ให้กว้าง ~1600 px |
 | Padding ก่อน rec | บน 25 % / ล่าง 20 % / ข้าง 15 % ของ **ความสูง** box, box สูงขั้นต่ำ 12 px | `paddedForRecognition()` ใช้ค่าเดียวกัน |
+| กรอบเอกสาร | – | A4 **portrait** (`height = 1.414 × width`) ทั้งใน overlay และ ROI |
 | ความกว้างสูงสุดของ tensor | 1600 | 1600 |
 | กรณีไม่พบข้อความ | – | ลอง detection รอบ 2: เต็มเฟรม + upscale ถึง 2000 px |
 | วันที่บนบัตร | – | `ThaiIdCardParser` เลือกวันที่จากบรรทัด `เกิด…` และตัดก่อน `ออกบัตร/หมดอายุ` |
