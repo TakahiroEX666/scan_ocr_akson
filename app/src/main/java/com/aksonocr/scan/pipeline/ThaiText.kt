@@ -71,6 +71,51 @@ object ThaiText {
     fun containsAnyFolded(haystack: String, needles: List<String>): Boolean =
         needles.any { containsFolded(haystack, it) }
 
+    /**
+     * True when [needle] appears in [haystack] as a **whole word** (Latin) or as a substring (Thai).
+     *
+     * [containsFolded] is a plain substring test, which is right for Thai (no word spaces) but wrong
+     * for short Latin labels: `fee` hides inside `Coffee`, `make` inside `Makeup`, `vat` inside
+     * `Vatana`. A real miss: the payee `Promptly Coffee` was dropped because the line "contained"
+     * the fee label. Latin needles therefore need a non-letter boundary on both sides.
+     */
+    fun containsWord(haystack: String, needle: String): Boolean {
+        val normalizedNeedle = normalize(needle).lowercase().trim()
+        if (normalizedNeedle.isEmpty()) return false
+        val hay = normalize(haystack).lowercase()
+        // Thai has no spaces between words, so a substring test is the correct one there.
+        if (normalizedNeedle.any { isThai(it) }) {
+            return hay.filter { !it.isWhitespace() }
+                .contains(normalizedNeedle.filter { !it.isWhitespace() })
+        }
+        // Latin: collapse everything that is not a letter or digit into single spaces, then look for
+        // ` fee ` — so `Coffee` (no boundary) misses while `Fee 5.00` and `TRANSFER-COMPLETED` hit.
+        val spaced = separated(hay)
+        val needleSpaced = separated(normalizedNeedle)
+        if (needleSpaced.isEmpty()) return false
+        return " $spaced ".contains(" $needleSpaced ")
+    }
+
+    /** Letters and digits, with every other character collapsed into single spaces. */
+    private fun separated(lowercaseText: String): String {
+        val builder = StringBuilder(lowercaseText.length)
+        var pendingSpace = false
+        for (char in lowercaseText) {
+            if (char.isLetterOrDigit()) {
+                if (pendingSpace && builder.isNotEmpty()) builder.append(' ')
+                pendingSpace = false
+                builder.append(char)
+            } else {
+                pendingSpace = true
+            }
+        }
+        return builder.toString()
+    }
+
+    /** True when any of [needles] appears as a word (see [containsWord]). */
+    fun containsAnyWord(haystack: String, needles: List<String>): Boolean =
+        needles.any { containsWord(haystack, it) }
+
     /** ASCII digits of [text] (Thai and full-width digits are folded first). */
     fun digitsOnly(text: String): String = normalize(text).filter { it.isDigit() }
 

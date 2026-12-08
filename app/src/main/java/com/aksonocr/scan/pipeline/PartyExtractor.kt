@@ -256,14 +256,23 @@ object PartyExtractor {
         if (MASKED_ACCOUNT.containsMatchIn(normalized)) return null
         if (PHONE.containsMatchIn(normalized)) return null
         if (ThaiText.hasNoLetters(normalized)) return null
-        if (AmountParser.AMOUNT_LABELS.any { ThaiText.containsFolded(normalized, it) }) return null
-        if (AmountParser.EXCLUDED_LABELS.any { ThaiText.containsFolded(normalized, it) }) return null
+        if (ThaiText.containsAnyWord(normalized, AmountParser.AMOUNT_LABELS)) return null
+        if (ThaiText.containsAnyWord(normalized, AmountParser.EXCLUDED_LABELS)) return null
+        // A Latin label glued to its number (`AMOUNT10.00`, `FEE5.00`) has no word boundary, so the
+        // checks above miss it. A line that starts with a label and carries digits is an amount
+        // line — while `Promptly Coffee` (a real shop) has neither.
+        val foldedLine = ThaiText.fold(normalized)
+        val startsWithLabel = (AmountParser.AMOUNT_LABELS + AmountParser.EXCLUDED_LABELS).any { label ->
+            val foldedLabel = ThaiText.fold(label)
+            foldedLabel.isNotEmpty() && foldedLine.startsWith(foldedLabel)
+        }
+        if (startsWithLabel && ThaiText.digitsOnly(normalized).isNotEmpty()) return null
         // A bank word inside a parenthetical is a product note, not the party:
         // `WONGNAI MERCHANT (QR BY TTB)` is a shop, not TTB. The reject list is therefore tested
         // on the text outside any parentheses.
         val withoutParenthetical = normalized.replace(Regex("""\([^)]*\)"""), " ").trim()
         val rejectTarget = withoutParenthetical.ifEmpty { normalized }
-        if (NAME_REJECT.any { ThaiText.containsFolded(rejectTarget, it) }) return null
+        if (ThaiText.containsAnyWord(rejectTarget, NAME_REJECT)) return null
         // A line that is nothing but punctuation / bullets carries no name.
         val letters = normalized.count { it.isLetter() }
         if (letters < 2) return null

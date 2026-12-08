@@ -58,4 +58,23 @@ class ThaiTextTest {
         assertFalse(ThaiText.hasThai("TRANSFER COMPLETED 1,250.00"))
         assertTrue(ThaiText.hasNoLetters("1234.56"))
     }
+
+    @Test
+    fun `containsWord does not match a label hidden inside another word`() {
+        // The bug that dropped a real payee: `fee` is inside `Coffee`.
+        assertFalse(ThaiText.containsWord("Promptly Coffee", "fee"))
+        assertFalse(ThaiText.containsWord("Makeup Studio", "make"))
+        assertFalse(ThaiText.containsWord("Vatana Shop", "vat"))
+        // The real label still matches, at the start or in the middle of a line.
+        assertTrue(ThaiText.containsWord("ค่าธรรมเนียม 5.00", "ค่าธรรมเนียม"))
+        assertTrue(ThaiText.containsWord("Fee 5.00 THB", "fee"))
+        assertTrue(ThaiText.containsWord("ค่าบริการ / Fee 5.00", "fee"))
+    }
+
+    @Test
+    fun `containsWord keeps thai substring matching`() {
+        // Thai has no word spaces: a spaced label must still match a printed one.
+        assertTrue(ThaiText.containsWord("จำนวนเงิน 1,250.00 บาท", "จำนวน เงิน"))
+        assertTrue(ThaiText.containsWord("ชำระเงินสำเร็จ", "ชำระเงิน"))
+    }
 }
