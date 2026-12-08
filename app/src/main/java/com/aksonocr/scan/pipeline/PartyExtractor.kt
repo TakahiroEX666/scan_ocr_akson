@@ -40,6 +40,15 @@ object PartyExtractor {
         "transfer completed", "payment completed", "โอนเงินสำเร็จ", "ชำระเงินสำเร็จ",
         "top up completed", "เติมเงินสำเร็จ", "slip id", "transaction id", "เลขที่รายการ",
         "amount", "จำนวนเงิน", "fee", "ค่าธรรมเนียม", "thb", "บาท",
+        // Polite footers and contact lines sit at the bottom of almost every slip. They pass the
+        // "is this a name" rules on their own, and the positional receiver scan after a single
+        // mask happily took `ขอบคุณที่ใช้บริการ` as the payee — which also hid the fact that the
+        // real name was never boxed. Never the party.
+        "ขอบคุณที่ใช้บริการ", "ขอบคุณที่ทำรายการ", "ขอบคุณสำหรับ", "ขอบคุณที่ใช้",
+        "thank you for", "thank you",
+        "ติดต่อสอบถาม", "สอบถามข้อมูล", "ฝ่ายบริการลูกค้า", "บริการลูกค้า",
+        "call center", "customer service", "www.", "facebook", "line id",
+        "อัตราแลกเปลี่ยน", "อัตราค่าบริการ", "โปรดเก็บ", "เก็บสลิป", "ตรวจสอบที่",
     )
 
     /** Merchant QR products. The shop's own name is printed inside the parentheses after one. */
