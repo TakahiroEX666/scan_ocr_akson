@@ -42,6 +42,9 @@ object DirectionClassifier {
     val BUSINESS_MARKERS = listOf(
         "จำกัด", "บริษัท", "coltd", "co ltd", "company", "ltd", "corporation", "inc",
         "ช็อป", "ชอป", "shop", "มาร์ท", "mart", "7-11", "7eleven", "เซเว่น",
+        // Real make/KBank slips print the recipient as `WONGNAI MERCHANT (QR BY TTB)`, which names
+        // a shop, not a person — without these the direction stayed UNKNOWN and the record a draft.
+        "merchant", "qr by",
     )
 
     /** True when the name looks like a company, a shop or a counter service. */
@@ -50,16 +53,51 @@ object DirectionClassifier {
         return BUSINESS_MARKERS.any { ThaiText.containsFolded(name, it) }
     }
 
+    /**
+     * How close a garbled line has to be before it counts as the bank's own wording.
+     *
+     * Measured on the 12-slip corpus (154 candidate lines): the two lines that really are the KBank
+     * title `โอนเงินสำเร็จ` misread score **0.818** (`โดนเงินสำเร็จ`, `โอมเงินสำเร็อ`), and the next
+     * highest line in the whole corpus scores **0.643** (`โอมเงิมสำเร็จ. าO<e`, junk). 0.75 sits in
+     * that gap, so a slip that prints no title still has none.
+     */
+    private const val FUZZY_WORDING_THRESHOLD = 0.75f
+
+    /** Lines whose text is within [FUZZY_WORDING_THRESHOLD] of a phrase, ignoring exact matches. */
+    private fun fuzzyHits(lines: List<String>, phrases: List<String>): List<String> {
+        if (lines.isEmpty()) return emptyList()
+        val hits = LinkedHashSet<String>()
+        for (line in lines) {
+            if (line.isBlank()) continue
+            for (phrase in phrases) {
+                // An exact hit is already counted against the joined text.
+                if (ThaiText.containsFolded(line, phrase)) continue
+                val score = TextMetrics.similarity(phrase, line) ?: continue
+                if (score >= FUZZY_WORDING_THRESHOLD) {
+                    hits += phrase
+                    break
+                }
+            }
+        }
+        return hits.toList()
+    }
+
     fun classify(
         text: String,
         sender: String?,
         receiver: String?,
         ownerNames: List<String>,
         isMerchantQr: Boolean,
+        /** Every line on its own, for the loose wording match below. */
+        lines: List<String> = emptyList(),
     ): Result {
         val evidence = ArrayList<String>()
-        val moneyIn = MONEY_IN.filter { ThaiText.containsFolded(text, it) }
-        val moneyOut = MONEY_OUT.filter { ThaiText.containsFolded(text, it) }
+        val exactIn = MONEY_IN.filter { ThaiText.containsFolded(text, it) }
+        val exactOut = MONEY_OUT.filter { ThaiText.containsFolded(text, it) }
+        val looseIn = fuzzyHits(lines, MONEY_IN)
+        val looseOut = fuzzyHits(lines, MONEY_OUT)
+        val moneyIn = (exactIn + looseIn).distinct()
+        val moneyOut = (exactOut + looseOut).distinct()
         val isBill = BILL_MARKERS.any { ThaiText.containsFolded(text, it) }
         val receiverIsOwner = ownerNames.isNotEmpty() && matchesOwner(receiver, ownerNames)
         val senderIsBusiness = looksLikeBusiness(sender)
@@ -67,6 +105,8 @@ object DirectionClassifier {
 
         evidence += moneyIn.map { "in:$it" }
         evidence += moneyOut.map { "out:$it" }
+        evidence += looseIn.map { "in~:$it" }
+        evidence += looseOut.map { "out~:$it" }
 
         if (receiverIsOwner) {
             // Money landing in one of the person's own accounts. A company sender makes it income

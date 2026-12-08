@@ -118,6 +118,22 @@ class PartyExtractorTest {
     }
 
     @Test
+    fun `junk read by the strip sweep is not a name`() {
+        // Real strip output: a crop that caught the end of one printed line and the start of the
+        // next. The characters are the tell.
+        assertNull(PartyExtractor.cleanedName("เอคจลากร9+.an", 0))
+        assertNull(PartyExtractor.cleanedName("โอมเงิมสำเร็จ. าO<e", 0))
+        // A garbled status line is still a status line: `โดนเงินสำเร็จ` is `โอนเงินสำเร็จ`.
+        assertNull(PartyExtractor.cleanedName("โดนเงินสำเร็จ", 6))
+        // Real names beside them must survive, including one with digits and a hyphen.
+        assertEquals("วิโรจน์ เฟื่องสินธ์", PartyExtractor.cleanedName("วิโรจน์ เฟื่องสินธ์", 6)?.value)
+        assertEquals(
+            "บีเอสอาร์ซี-พรภาวินี 2024",
+            PartyExtractor.cleanedName("บีเอสอาร์ซี-พรภาวินี 2024", 8)?.value,
+        )
+    }
+
+    @Test
     fun `a name split over two lines is joined when the parenthesis is open`() {
         val field = PartyExtractor.cleanedName("WONGNAI MERCHANT (QR", 3)!!
         val joined = PartyExtractor.completeWrappedName(

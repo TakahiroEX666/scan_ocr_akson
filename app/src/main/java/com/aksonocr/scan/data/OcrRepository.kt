@@ -21,8 +21,10 @@ import com.aksonocr.scan.pipeline.BoxArtifact
 import com.aksonocr.scan.pipeline.BoxSplitter
 import com.aksonocr.scan.pipeline.ConfidenceAdvisor
 import com.aksonocr.scan.pipeline.ENGINE_AKSON_THAI
+import com.aksonocr.scan.pipeline.ENGINE_STRIP_CONFIRMED
 import com.aksonocr.scan.pipeline.ENGINE_STRIP_RECOVERY
 import com.aksonocr.scan.pipeline.PartyExtractor
+import com.aksonocr.scan.pipeline.TextMetrics
 import com.aksonocr.scan.pipeline.EngineVersions
 import com.aksonocr.scan.pipeline.FinancePipeline
 import com.aksonocr.scan.pipeline.KnownEntity
@@ -526,7 +528,7 @@ class OcrRepository(
         val step = ((regionBottom - stripHeight) / (RECOVERY_STRIPS - 1)).coerceAtLeast(1)
 
         val found = ArrayList<RecognizedLine>()
-        val seen = HashSet<String>()
+        val occurrences = ArrayList<Int>()
         for (index in 0 until RECOVERY_STRIPS) {
             val top = index * step
             val box = LineBox(0, top, bitmap.width, (top + stripHeight).coerceAtMost(bitmap.height))
@@ -537,9 +539,30 @@ class OcrRepository(
                 if (text.isEmpty()) continue
                 // The same rules the parser applies: an amount line, a bank line or a caption is
                 // not a party, however confident the recognizer was.
-                val cleaned = PartyExtractor.cleanedName(text, -1) ?: continue
-                val value = cleaned.value ?: continue
-                if (!seen.add(ThaiText.fold(value))) continue
+                val cleaned = PartyExtractor.cleanedName(text, -1)?.value
+                // A garbled status line (`โดนเงินสำเร็จ` for `โอนเงินสำเร็จ`) is not a name, but it is
+                // the only direction evidence on the slip — it is added verbatim while the name
+                // rules keep it out of the payee slot. Without this the direction stays UNKNOWN and
+                // a slip we can fully read stays a draft.
+                val value = cleaned ?: text.takeIf { PartyExtractor.looksLikeStatusLine(it) } ?: continue
+                // Overlapping strips read the same printed line twice. Comparing those two readings
+                // is the whole point: agreement promotes the payee to ENGINE_STRIP_CONFIRMED (see
+                // SafetyGate), while a single reading stays a draft.
+                val existing = found.indexOfFirst { candidate ->
+                    val score = TextMetrics.similarity(candidate.text, value)
+                    score != null && score >= SAME_READING
+                }
+                if (existing >= 0) {
+                    occurrences[existing] = occurrences[existing] + 1
+                    if (recognition.confidence > found[existing].confidence) {
+                        found[existing] = found[existing].copy(
+                            text = value,
+                            confidence = recognition.confidence,
+                            geometricConfidence = recognition.geometricConfidence,
+                        )
+                    }
+                    continue
+                }
                 found += RecognizedLine(
                     text = value,
                     confidence = recognition.confidence,
@@ -548,6 +571,7 @@ class OcrRepository(
                     geometricConfidence = recognition.geometricConfidence,
                     engineId = ENGINE_STRIP_RECOVERY,
                 )
+                occurrences += 1
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -558,7 +582,13 @@ class OcrRepository(
             }
             if (found.size >= MAX_RECOVERED_NAMES) break
         }
-        return found
+        return found.mapIndexed { position, line ->
+            if (occurrences[position] >= STRIP_CONFIRMATIONS) {
+                line.copy(engineId = ENGINE_STRIP_CONFIRMED)
+            } else {
+                line
+            }
+        }
     }
 
     private fun buildDetectionInput(
@@ -815,8 +845,14 @@ class OcrRepository(
         private const val MIN_RECOVERY_LINE_HEIGHT = 24
         private const val MIN_RECOVERY_STRIP_HEIGHT = 40
 
-        /** More than a couple of name candidates means the sweep found junk, not a party. */
-        private const val MAX_RECOVERED_NAMES = 3
+        /** More than a few candidates means the sweep found junk, not a party. */
+        private const val MAX_RECOVERED_NAMES = 4
+
+        /** Two readings this close are the same printed line. */
+        private const val SAME_READING = 0.90f
+
+        /** How many readings of one line count as a confirmation. */
+        private const val STRIP_CONFIRMATIONS = 2
         const val MIN_DETECTED_LINE_WIDTH = 10
 
         /** A live frame only needs the lines inside the guide. */

@@ -141,6 +141,7 @@ object RecordExtractor {
             receiver = parties.receiver.value,
             ownerNames = ownerNames,
             isMerchantQr = isMerchantQr,
+            lines = lines,
         )
 
         return RecordDraft(

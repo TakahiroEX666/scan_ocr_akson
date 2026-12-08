@@ -176,6 +176,38 @@ object PartyExtractor {
     /** Short Latin logo tokens (`QKe`) are never names. */
     private const val LOGO_MAX_LENGTH = 4
 
+    /**
+     * Punctuation that shows up in OCR junk and never in a printed Thai name.
+     *
+     * Real example from the strip sweep: `เอคจลากร9+.an` — a crop that caught the end of one line
+     * and the start of the next.
+     */
+    private const val JUNK_CHARS = "+<>=|[]{}%^~*_"
+
+    /** Longer lines are sentences, so the loose status match is not applied to them. */
+    private const val MAX_STATUS_LINE_LENGTH = 32
+
+    /** How close a line must be to the bank's wording before it counts as one. */
+    private const val STATUS_SIMILARITY = 0.75f
+
+    /** The bank's own phrases (money in / money out); one wrong character is normal for OCR. */
+    private val STATUS_PHRASES: List<String> =
+        DirectionClassifier.MONEY_IN + DirectionClassifier.MONEY_OUT
+
+    /**
+     * True when the line is the bank's own wording instead of a party.
+     *
+     * Public because the strip sweep uses it too: a garbled status line is worthless as a payee but
+     * valuable as direction evidence, so it is added to the page while never being picked as a name.
+     */
+    fun looksLikeStatusLine(text: String): Boolean {
+        if (text.length > MAX_STATUS_LINE_LENGTH) return false
+        return STATUS_PHRASES.any { phrase ->
+            val score = TextMetrics.similarity(phrase, text) ?: return@any false
+            score >= STATUS_SIMILARITY
+        }
+    }
+
     /** Leading honorifics, longest first (`นางสาว` before `นาง`). All lowercase. */
     private val HONORIFICS = listOf(
         "นางสาว", "นาง", "น.ส.", "น.ส", "นาย", "ด.ช.", "ด.ญ.", "ด.ช", "ด.ญ",
@@ -194,8 +226,7 @@ object PartyExtractor {
         return trimmed.any { it.isUpperCase() } && trimmed.any { it.isLowerCase() }
     }
 
-    /** The shop inside `PRODUCT (shop name)`, if the page prints one. */
-    fun merchantPayee(lines: List<String>): TextField {
+    /** The shop inside `PRODUCT (shop name)`, if the page prints one. */    fun merchantPayee(lines: List<String>): TextField {
         for ((index, rawLine) in lines.withIndex()) {
             val line = ThaiText.normalize(rawLine)
             val folded = ThaiText.fold(line)
@@ -278,6 +309,12 @@ object PartyExtractor {
         if (looksLikeMask(normalized)) return null
         if (MASKED_ACCOUNT.containsMatchIn(normalized)) return null
         if (PHONE.containsMatchIn(normalized)) return null
+        // Characters a printed name never carries, but OCR junk does: a strip sweep that straddles
+        // two printed lines produced `เอคจลากร9+.an`.
+        if (normalized.any { it in JUNK_CHARS }) return null
+        // A garbled status line (`โดนเงินสำเร็จ` = `โอนเงินสำเร็จ`) is the bank's wording, not a
+        // party. Matched loosely because the exact list misses it by exactly one character.
+        if (looksLikeStatusLine(normalized)) return null
         if (ThaiText.hasNoLetters(normalized)) return null
         if (ThaiText.containsAnyWord(normalized, AmountParser.AMOUNT_LABELS)) return null
         if (ThaiText.containsAnyWord(normalized, AmountParser.EXCLUDED_LABELS)) return null

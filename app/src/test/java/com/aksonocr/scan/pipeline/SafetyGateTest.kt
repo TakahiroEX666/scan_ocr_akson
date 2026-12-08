@@ -50,6 +50,53 @@ class SafetyGateTest {
         ),
     )
 
+    private fun stripPage(engineId: String) = PageArtifact(
+        lines = listOf(
+            LineArtifact(
+                text = "วิโรจน์ เฟื่องสินธ์",
+                box = BoxArtifact(0, 0, 200, 24),
+                confidence = 0.9f,
+                engineId = engineId,
+                normalized = "วิโรจน์ เฟื่องสินธ์",
+            ),
+        ),
+        imageWidth = 400,
+        imageHeight = 800,
+    )
+
+    private fun recoveredDraft() = draft(payee = null).copy(
+        payee = TextField(
+            "วิโรจน์ เฟื่องสินธ์",
+            Provenance(FieldSource.MASKED_ANCHOR, 0.75f, 0),
+        ),
+    )
+
+    @Test
+    fun `a payee read twice by the two strips may auto import`() {
+        val decided = SafetyGate.decide(
+            recoveredDraft(),
+            stripPage(ENGINE_STRIP_CONFIRMED),
+            validQr(),
+            TODAY,
+        )
+
+        assertTrue(decided.reasons.contains(ReasonCode.PAYEE_CONFIRMED))
+        assertFalse(decided.reasons.contains(ReasonCode.PAYEE_FROM_RECOVERY))
+    }
+
+    @Test
+    fun `a payee read only once by the strip sweep stays a draft`() {
+        val decided = SafetyGate.decide(
+            recoveredDraft(),
+            stripPage(ENGINE_STRIP_RECOVERY),
+            validQr(),
+            TODAY,
+        )
+
+        assertTrue(decided.reasons.contains(ReasonCode.PAYEE_FROM_RECOVERY))
+        assertEquals(Decision.DRAFT, decided.decision)
+    }
+
     @Test
     fun `a complete slip with a valid qr is auto ok`() {
         val decided = SafetyGate.decide(draft(), page(), validQr(), TODAY)

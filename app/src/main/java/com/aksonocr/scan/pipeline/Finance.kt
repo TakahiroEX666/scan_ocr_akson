@@ -81,6 +81,11 @@ enum class ReasonCode {
      * choice of *which* line is the party was geometric, so it is never auto-imported.
      */
     PAYEE_FROM_RECOVERY,
+    /**
+     * Two independent strip readings agreed on the payee text (`ENGINE_STRIP_CONFIRMED`). A second
+     * opinion, like `AMOUNT_CONFIRMED`, so the record may auto-import.
+     */
+    PAYEE_CONFIRMED,
     REF_MISSING,
     DIRECTION_CONFIRMED,
     /** The slip printed no wording, but the payee is a business: money went out. */

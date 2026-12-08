@@ -21,6 +21,55 @@ class DirectionClassifierTest {
     ) = DirectionClassifier.classify(text, sender, receiver, owners, merchant)
 
     @Test
+    fun `a garbled title still counts as the bank wording`() {
+        // Real KBank slip: ML Kit read the title `โอนเงินสำเร็จ` as `โดนเงินสำเร็จ` — one character
+        // off — so the exact list did not match and the slip stayed UNKNOWN.
+        val result = DirectionClassifier.classify(
+            text = "K+\n24 พ.ย. 69 18:07 น.",
+            sender = "จักรินทร์",
+            receiver = "วิโรจน์ เฟื่องสินธ์",
+            ownerNames = emptyList(),
+            isMerchantQr = false,
+            lines = listOf("โดนเงินสำเร็จ", "K+", "24 พ.ย. 69 18:07 น."),
+        )
+
+        assertEquals(RecordKind.SPENDING, result.kind)
+        assertTrue(result.reasons.contains(ReasonCode.DIRECTION_CONFIRMED))
+        assertTrue(result.evidence.any { it.startsWith("out~") })
+    }
+
+    @Test
+    fun `a merchant qr payee is money going out`() {
+        // make slip: `WONGNAI MERCHANT (QR BY TTB)` is a shop, so the money left the account even
+        // though the slip prints no wording at all.
+        val result = DirectionClassifier.classify(
+            text = "XXX-X-X2914-x\nWONGNAI MERCHANT (QR\nBY TTB)\nXXX-X-XXXXXX2203-X",
+            sender = null,
+            receiver = "WONGNAI MERCHANT (QR BY TTB)",
+            ownerNames = emptyList(),
+            isMerchantQr = false,
+        )
+
+        assertEquals(RecordKind.SPENDING, result.kind)
+        assertTrue(result.reasons.contains(ReasonCode.DIRECTION_INFERRED))
+    }
+
+    @Test
+    fun `a person payee with no wording stays unknown`() {
+        val result = DirectionClassifier.classify(
+            text = "XXX-X-X7547-X\n1,164.00 บาท",
+            sender = "จักรินทร์",
+            receiver = "วิโรจน์ เฟื่องสินธ์",
+            ownerNames = emptyList(),
+            isMerchantQr = false,
+            lines = listOf("K+", "จักรินทร์", "วิโรจน์ เฟื่องสินธ์"),
+        )
+
+        assertEquals(RecordKind.UNKNOWN, result.kind)
+        assertTrue(result.reasons.contains(ReasonCode.DIRECTION_GUESSED))
+    }
+
+    @Test
     fun `the bank wording decides when it is printed`() {
         assertEquals(RecordKind.SPENDING, classify("โอนเงินสำเร็จ 500.00 บาท").kind)
         assertEquals(RecordKind.INCOME, classify("เงินเข้า 1,000.00").kind)

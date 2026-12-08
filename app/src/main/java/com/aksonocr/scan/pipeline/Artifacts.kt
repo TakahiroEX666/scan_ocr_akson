@@ -22,6 +22,15 @@ const val ENGINE_AKSON_THAI: String = "akson-thai"
  */
 const val ENGINE_STRIP_RECOVERY: String = "akson-thai/strip"
 
+/**
+ * A strip-sweep line that **two independent strips read the same way**.
+ *
+ * That is a real second opinion, the same idea as `AMOUNT_CONFIRMED`: two crops of the same printed
+ * line agreeing on the text is much stronger than one lucky crop. Such a payee may auto-import;
+ * a single-reading recovery may not.
+ */
+const val ENGINE_STRIP_CONFIRMED: String = "akson-thai/strip-confirmed"
+
 /** A rectangle in upright-image pixel coordinates (serializable twin of [LineBox]). */
 @Serializable
 data class BoxArtifact(
