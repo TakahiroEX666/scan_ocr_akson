@@ -28,6 +28,8 @@ object FinancePipeline {
         createdAtEpochMs: Long = 0L,
         /** A date to fall back on when the slip's own date cannot be read at all. */
         fallbackDateIso: String? = null,
+        /** The person's known entities, used to label the record (`พ่อ`, `7-Eleven`). */
+        entities: List<KnownEntity> = emptyList(),
     ): RunRecord {
         val normalized = page.withNormalizedLines()
         val qrParse = SlipQr.parse(normalized.qrRaw)
@@ -39,7 +41,7 @@ object FinancePipeline {
             if (Banks.byCode(code) == null) reasons += ReasonCode.UNKNOWN_BANK_CODE
         }
 
-        if (normalized.lines.isEmpty()) {
+        if (normalized.lines.isEmpty() || classification.reasons.contains(ReasonCode.NON_SLIP_DOCUMENT)) {
             return RunRecord(
                 inputHash = inputHash,
                 docType = classification.docType,
@@ -121,16 +123,17 @@ object FinancePipeline {
 
         if (decided.size > 1) reasons += ReasonCode.MULTIPLE_RECORDS
         reasons += classification.reasons
+        val records = enrich(decided, entities)
 
         val notes = buildList {
             addAll(buildNotes(normalized, classification))
             addAll(bankNotes(qr))
             // The extractor's own reasoning (amount evidence, candidates, provenance lines).
-            decided.firstOrNull()?.record?.diagnostics?.let { addAll(it) }
+            records.firstOrNull()?.record?.diagnostics?.let { addAll(it) }
             // Why a date is missing (or guessed) matters more than the fact itself: show the lines
             // that look like one so the lab log has something to go on.
-            val needsDateHelp = decided.none { !it.record.dateIso.isEmpty } ||
-                decided.any { it.record.dateIso.provenance?.source == FieldSource.FILE_DATE }
+            val needsDateHelp = records.none { !it.record.dateIso.isEmpty } ||
+                records.any { it.record.dateIso.provenance?.source == FieldSource.FILE_DATE }
             if (needsDateHelp) addAll(dateHints(normalized))
         }
 
@@ -140,7 +143,7 @@ object FinancePipeline {
             page = normalized,
             qr = qr,
             profileId = classification.profile?.id,
-            records = decided,
+            records = records,
             reasons = reasons.toList(),
             createdAtEpochMs = createdAtEpochMs,
             versions = normalized.versions,
@@ -190,6 +193,23 @@ object FinancePipeline {
             SafetyGate.decide(draft, page, qrParse, todayIso)
         }
     }
+
+    /**
+     * Attaches the dataset label and the one-line explanation to every record.
+     *
+     * A resolution never changes a decision: it is an annotation built from the person's own known
+     * entities, so a record that is a draft stays a draft.
+     */
+    private fun enrich(records: List<DecidedRecord>, entities: List<KnownEntity>): List<DecidedRecord> =
+        records.map { decided ->
+            val resolution = EntityResolver.resolve(decided.record, entities)
+            decided.copy(
+                record = decided.record.copy(
+                    resolution = resolution,
+                    description = Descriptions.describe(decided.record, resolution),
+                ),
+            )
+        }
 
     private fun buildNotes(page: PageArtifact, classification: DocClassifier.Result): List<String> =
         buildList {

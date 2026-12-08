@@ -19,6 +19,7 @@ import com.aksonocr.scan.pipeline.ConfidenceAdvisor
 import com.aksonocr.scan.pipeline.ENGINE_AKSON_THAI
 import com.aksonocr.scan.pipeline.EngineVersions
 import com.aksonocr.scan.pipeline.FinancePipeline
+import com.aksonocr.scan.pipeline.KnownEntity
 import com.aksonocr.scan.pipeline.LineArtifact
 import com.aksonocr.scan.pipeline.NoopAdvisor
 import com.aksonocr.scan.pipeline.PIPELINE_VERSION
@@ -118,6 +119,8 @@ class OcrRepository(
         fallbackDateIso: String? = null,
         /** The person's own names, for self-transfer detection (see `OwnerStore`). */
         ownerNames: List<String> = emptyList(),
+        /** Known entities, used to label a record (`พ่อ`, `7-Eleven`). */
+        entities: List<KnownEntity> = emptyList(),
         /** Optional second opinion before a record is auto-imported (`pipeline/Advice.kt`). */
         advisor: ConfidenceAdvisor = NoopAdvisor,
     ): OcrResult = withContext(Dispatchers.Default + CoroutineName("ocr-pipeline")) {
@@ -304,6 +307,7 @@ class OcrRepository(
                     // A slip's date we could not read still needs something in the record; the
                     // pipeline marks it FILE_DATE so the gate keeps it as a draft.
                     fallbackDateIso = fallbackDateIso ?: todayIso(),
+                    entities = entities,
                 )
             }.onFailure { errors += StageError("finance", it.message ?: "unknown") }.getOrNull()
         } else {

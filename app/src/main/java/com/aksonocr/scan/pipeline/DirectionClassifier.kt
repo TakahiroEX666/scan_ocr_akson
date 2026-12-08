@@ -19,8 +19,8 @@ object DirectionClassifier {
     /** The bank's own wording for money leaving. */
     val MONEY_OUT = listOf(
         "โอนเงินสำเร็จ", "โอนสำเร็จ", "transfer completed", "payment completed",
-        "ชำระเงินสำเร็จ", "ชำระบิล", "จ่ายบิล", "เติมเงินสำเร็จ", "top up completed",
-        "withdraw", "ถอนเงิน", "paid",
+        "ชำระเงินสำเร็จ", "ชำระบิล", "จ่ายบิล", "จ่ายเงินผ่าน", "จ่ายเงินสำเร็จ",
+        "เติมเงินสำเร็จ", "top up completed", "withdraw", "ถอนเงิน", "paid",
     )
 
     /** A payment to a shop, a card or a bill: never a move between the person's accounts. */

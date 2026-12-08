@@ -30,6 +30,23 @@ object DocClassifier {
         "ยอดคงเหลือ", "balance", "วันที่", "date",
     )
 
+    /**
+     * Documents that are about money but are **not** a slip or a receipt: a broker or investment
+     * app's trade confirmation (Dime!/KKP), an FX conversion, a statement summary.
+     *
+     * They matter because such a page prints `จำนวนเงิน` and several amounts, so without this gate
+     * it would be read as a receipt and a **USD 2.96 share purchase would be imported as 2.96 baht
+     * of spending**.
+     */
+    val NON_SLIP_MARKERS = listOf(
+        "exchange rate", "อัตราแลกเปลี่ยน", "market price", "ราคาตลาด", "ค่าคอมมิชชั่น",
+        "commission", "หุ้น", "stock", "พอร์ต", "portfolio", "ปันผล", "ดอกเบี้ย",
+        "order type", "ประเภทคำสั่ง", "matched with", "equity", "nav",
+    )
+
+    /** Three or more hits make it an investment/FX document rather than a payment. */
+    private const val NON_SLIP_MARKER_THRESHOLD = 3
+
     data class Result(
         val docType: DocType,
         val reasons: List<ReasonCode> = emptyList(),
@@ -51,6 +68,13 @@ object DocClassifier {
         val hasSlipMarkers = countMarkers(joined, SLIP_MARKERS) >= 1
         val hasStatementMarkers = countMarkers(joined, STATEMENT_MARKERS) >= 2
         val amounts = AmountParser.candidates(lines)
+
+        // An investment/FX/broker confirmation is rejected before anything else looks at its
+        // amounts: its numbers are USD, shares or an exchange rate, not a baht payment.
+        if (countMarkers(joined, NON_SLIP_MARKERS) >= NON_SLIP_MARKER_THRESHOLD) {
+            reasons += ReasonCode.NON_SLIP_DOCUMENT
+            return Result(DocType.UNKNOWN, reasons.distinct(), profile)
+        }
 
         when (qr) {
             is QrParse.Parsed -> {

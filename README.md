@@ -114,6 +114,9 @@ gradle testDebugUnitTest
 - `RowSegmenterTest` — จัดแถวตาม geometry, ข้ามแถวยอดคงเหลือ
 - `SafetyGateTest` — ทุกเงื่อนไขที่บล็อก auto-import, `AMOUNT_STRUCTURAL`, `DATE_FROM_FILE`, `unsafeAutoOk`
 - `AdviceTest` — advisor ต้องลดระดับได้อย่างเดียว (ห้ามเลื่อน DRAFT ขึ้น AUTO_OK)
+- `DirectionClassifierTest` — คำบอกทิศทาง, ผู้รับเป็นบริษัท (inferred), โอนตัวเอง, เงินเดือน, แคปชัน QR
+- `EntityResolverTest` — dataset match ด้วยชื่อ/keyword/บัญชี 4 หลัก + กฎ "บัญชีใช้เมื่อไม่มีชื่อ"
+- `DescriptionsTest` — คำอธิบายอัตโนมัติ (`โอนให้พ่อ`, `จ่ายที่7-Eleven`, ไม่มีชื่อ → บอกบัญชี)
 - `SlipPipelineTest` — สลิป make by KBank จริง: label หาย, วันที่เพี้ยน, self-transfer, diagnostics
 
 ## OCR Lab (วัดผลจริงบนเครื่อง)

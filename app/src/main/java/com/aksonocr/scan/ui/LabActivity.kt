@@ -23,6 +23,7 @@ import com.aksonocr.scan.data.OwnerStore
 import com.aksonocr.scan.data.model.ModelRepository
 import com.aksonocr.scan.lab.CaseScore
 import com.aksonocr.scan.lab.LabCase
+import com.aksonocr.scan.lab.LabEntities
 import com.aksonocr.scan.lab.LabCases
 import com.aksonocr.scan.lab.LabRunner
 import com.aksonocr.scan.lab.LabSummary
@@ -114,6 +115,7 @@ class LabActivity : AppCompatActivity() {
             "Import case" to { pickImage.launch(arrayOf("image/*")) },
             "Accept golden" to { acceptAsGolden() },
             "Export" to { exportLastRun() },
+            "Entities" to { seedEntities() },
         ))
 
         val ownerRow = LinearLayout(this).apply {
@@ -255,6 +257,18 @@ class LabActivity : AppCompatActivity() {
                         text = "! $message"
                         setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
                         setTextColor(0xFFE53935.toInt())
+                    },
+                )
+            }
+            // The line the ledger shows: what this record *was*, from the dataset where possible.
+            val record = score.run?.records?.firstOrNull()?.record
+            record?.description?.let { description ->
+                card.addView(
+                    TextView(this).apply {
+                        val match = record.resolution?.let { "  [${it.matchedBy.name.lowercase(Locale.US)}:${it.label}]" }.orEmpty()
+                        text = description.titleTh + "  ·  " + description.detail + match
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                        setTextColor(0xFF80CBC4.toInt())
                     },
                 )
             }
@@ -466,6 +480,24 @@ class LabActivity : AppCompatActivity() {
             .filter { it.isNotEmpty() }
         OwnerStore(this).save(names)
         status(if (names.isEmpty()) "owner names: (cleared)" else "owner names: " + names.joinToString(", "))
+    }
+
+    /**
+     * Writes a starter `entities.json` (if there is none) and reports how many entities the
+     * pipeline will use. Editing the file on the phone is how the dataset is tested before the
+     * ledger exists.
+     */
+    private fun seedEntities() {
+        val directory = TrainingStore.labDirectory(this)
+        val file = LabEntities.seedIfMissing(directory)
+        val count = LabEntities.load(directory).size
+        status(
+            if (file == null) {
+                "entities: เขียนไฟล์ไม่ได้"
+            } else {
+                "entities: $count รายการที่ ${file.absolutePath}\nแก้ไฟล์นี้แล้ว Run all อีกครั้ง"
+            },
+        )
     }
 
     private fun importCase(uri: Uri) {

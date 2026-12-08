@@ -111,6 +111,19 @@ object PartyExtractor {
         )
     }
 
+    /**
+     * A masked account line, even when OCR garbles it: `X-7L6ZX-X-XXX` has no usable digits for
+     * [MASKED_ACCOUNT] but is still an account, never a name.
+     */
+    fun looksLikeMask(line: String): Boolean {
+        if (MASKED_ACCOUNT.containsMatchIn(line)) return true
+        val masks = line.count { it == 'x' || it == 'X' || it == '*' || it == '•' }
+        return masks >= MASK_CHARS_FOR_ACCOUNT && line.contains('-')
+    }
+
+    /** Three mask characters plus a dash is already an account, not a name. */
+    private const val MASK_CHARS_FOR_ACCOUNT = 3
+
     /** Short Latin logo tokens (`QKe`) are never names. */
     private const val LOGO_MAX_LENGTH = 4
 
@@ -194,12 +207,19 @@ object PartyExtractor {
         // A date or a time line is not a name (`1 ธ.ค. 69 19:48 น.`).
         if (DateExtractor.timeOn(normalized) != null) return null
         if (DateExtractor.extract(listOf(normalized), todayIso = "").isNotEmpty()) return null
+        // A masked account line, even when OCR garbled the digits (`X-7L6ZX-X-XXX`).
+        if (looksLikeMask(normalized)) return null
         if (MASKED_ACCOUNT.containsMatchIn(normalized)) return null
         if (PHONE.containsMatchIn(normalized)) return null
         if (ThaiText.hasNoLetters(normalized)) return null
         if (AmountParser.AMOUNT_LABELS.any { ThaiText.containsFolded(normalized, it) }) return null
         if (AmountParser.EXCLUDED_LABELS.any { ThaiText.containsFolded(normalized, it) }) return null
-        if (NAME_REJECT.any { ThaiText.containsFolded(normalized, it) }) return null
+        // A bank word inside a parenthetical is a product note, not the party:
+        // `WONGNAI MERCHANT (QR BY TTB)` is a shop, not TTB. The reject list is therefore tested
+        // on the text outside any parentheses.
+        val withoutParenthetical = normalized.replace(Regex("""\([^)]*\)"""), " ").trim()
+        val rejectTarget = withoutParenthetical.ifEmpty { normalized }
+        if (NAME_REJECT.any { ThaiText.containsFolded(rejectTarget, it) }) return null
         // A line that is nothing but punctuation / bullets carries no name.
         val letters = normalized.count { it.isLetter() }
         if (letters < 2) return null

@@ -287,6 +287,71 @@ class SlipPipelineTest {
     }
 
     @Test
+    fun `the dataset labels a record the slip could not name`() {
+        // The SCB slip printed no receiver name: only the person's own account (x-1663) and a QR
+        // caption. The payee stays empty, but the person's dataset still explains the record.
+        val page = PageArtifact(
+            lines = listOf(
+                line("CB.", 40),
+                line("โอนเงินสำเร็จ", 80),
+                line("08 ธ.ค. 2569 - 15:02", 120),
+                line("รหัสอ้างอิง: 20261208752ZbAk5DDXIlyRZa", 160),
+                line("างสาว ฐิติรัตน์ I.", 220),
+                line("S-ZZ9XXX-XXX", 260),
+                line("x-1663", 300),
+                line("จำนวนเงิน", 380),
+                line("100.00", 420, confidence = AMOUNT_CONFIDENCE),
+                line("ผู้รับเงินสามารถสแกนคิวอาร์โค้ดนี้เพื่อ", 500),
+                line("ตรวจสอบสถานะการโอนเงิน", 540),
+            ),
+            imageWidth = 1000,
+            imageHeight = 1200,
+        )
+        val entities = listOf(
+            KnownEntity(id = "self", label = "ตัวเอง", kind = EntityKind.SELF, accountLast4 = listOf("1663")),
+        )
+
+        val run = FinancePipeline.analyze(page, todayIso = TODAY, entities = entities)
+        val decided = run.records.first()
+
+        // The payee is genuinely not on the slip, so the record stays a draft…
+        assertEquals(Decision.DRAFT, decided.decision)
+        assertNull(decided.record.payee.value)
+        assertTrue(decided.reasons.contains(ReasonCode.PAYEE_MISSING))
+        // …but the dataset explains it anyway.
+        assertEquals("self", decided.record.resolution?.entityId)
+        assertEquals(MatchKind.ACCOUNT, decided.record.resolution?.matchedBy)
+        assertEquals("โอนออกจากบัญชีตัวเอง", decided.record.description?.titleTh)
+    }
+
+    @Test
+    fun `a broker trade confirmation is rejected, never imported as baht`() {
+        // A Dime!/KKP US-stock confirmation prints `จำนวนเงิน` and several amounts, so without a
+        // non-slip gate a USD 2.96 share purchase would be imported as 2.96 baht of spending.
+        val page = PageArtifact(
+            lines = listOf(
+                line("ซื้อ ANT", 40),
+                line("100.73 THB", 80),
+                line("ราคาตลาด (Market)", 120),
+                line("อัตราแลกเปลี่ยน 1 USD = 34.03 THB", 160),
+                line("จำนวนเงิน (USD)", 200),
+                line("2.96 USD", 240),
+                line("ค่าคอมมิชชั่น 0.32 THB", 280),
+                line("ภาษีมูลค่าเพิ่ม 7% (VAT) 0.00 THB", 320),
+                line("พอร์ตโฟลิโอ Dime!", 360),
+            ),
+            imageWidth = 1000,
+            imageHeight = 2000,
+        )
+        val run = FinancePipeline.analyze(page, todayIso = TODAY)
+
+        assertEquals(Decision.REJECT, run.records.first().decision)
+        assertTrue(run.reasons.contains(ReasonCode.NON_SLIP_DOCUMENT))
+        // The page has plenty of text: `NO_TEXT` would be a lie.
+        assertFalse(run.records.first().reasons.contains(ReasonCode.NO_TEXT))
+    }
+
+    @Test
     fun `a date after today still blocks the auto import`() {
         val run = FinancePipeline.analyze(makeSlip(withAmountLabel = true), todayIso = "2026-12-01")
 

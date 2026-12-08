@@ -155,6 +155,11 @@ object SafetyGate {
     fun reject(page: PageArtifact, reasons: Collection<ReasonCode>): DecidedRecord = DecidedRecord(
         record = RecordDraft(),
         decision = Decision.REJECT,
-        reasons = (reasons.toList() + ReasonCode.NO_TEXT).distinct(),
+        // `NO_TEXT` is only true for an empty page; an investment/FX document has plenty of text.
+        reasons = if (page.lines.isEmpty()) {
+            (reasons + ReasonCode.NO_TEXT).distinct()
+        } else {
+            reasons.distinct()
+        },
     )
 }

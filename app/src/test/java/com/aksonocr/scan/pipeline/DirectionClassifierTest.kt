@@ -24,6 +24,8 @@ class DirectionClassifierTest {
     fun `the bank wording decides when it is printed`() {
         assertEquals(RecordKind.SPENDING, classify("โอนเงินสำเร็จ 500.00 บาท").kind)
         assertEquals(RecordKind.INCOME, classify("เงินเข้า 1,000.00").kind)
+        // Krungthai NEXT prints this title for a QR payment.
+        assertEquals(RecordKind.SPENDING, classify("จ่ายเงินผ่าน QR สำเร็จ").kind)
     }
 
     @Test
@@ -69,8 +71,6 @@ class DirectionClassifierTest {
 
     @Test
     fun `a qr caption does not read as money in`() {
-        // The caption on SCB slips contains `ผู้รับเงิน…`; a bare `รับเงิน` used to match it and
-        // flip the slip to income.
         val result = classify(
             "ผู้รับเงินสามารถสแกนคิวอาร์โค้ดนี้เพื่อ ตรวจสอบสถานะการโอนเงิน",
             sender = "วีโรจน์",

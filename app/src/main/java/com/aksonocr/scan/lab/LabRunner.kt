@@ -121,6 +121,7 @@ class LabRunner(
                 readQr = true,
                 fallbackDateIso = fileDate,
                 ownerNames = OwnerStore(context).names(),
+                entities = LabEntities.load(TrainingStore.labDirectory(context)),
             )
         } catch (error: Exception) {
             return CaseScore(

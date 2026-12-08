@@ -65,6 +65,24 @@ class PartyExtractorTest {
     }
 
     @Test
+    fun `a bank word inside a parenthetical does not reject the shop`() {
+        // Real make slip: `WONGNAI MERCHANT (QR BY TTB)` is a shop that accepts TTB QR.
+        assertEquals(
+            "WONGNAI MERCHANT (QR BY TTB)",
+            PartyExtractor.cleanedName("WONGNAI MERCHANT (QR BY TTB)", 8)?.value,
+        )
+        // A bare bank line is still rejected.
+        assertNull(PartyExtractor.cleanedName("TTB", 0))
+    }
+
+    @Test
+    fun `a garbled account mask is not a name`() {
+        // KBank printed this where the receiver's account should be; it used to become the payee.
+        assertNull(PartyExtractor.cleanedName("X-7L6ZX-X-XXX", 6))
+        assertNull(PartyExtractor.cleanedName("S-ZZ9XXX-XXX", 5))
+    }
+
+    @Test
     fun `a name with an honorific is stored without it`() {
         assertEquals(
             "พรทิพย์ งามอารมย์",

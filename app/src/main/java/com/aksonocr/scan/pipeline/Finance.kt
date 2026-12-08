@@ -49,6 +49,8 @@ enum class ReasonCode {
     QR_PROMPTPAY_REJECTED,
     QR_UNRECOGNISED,
     QR_NOT_SLIP,
+    /** Investments, FX conversions and broker confirmations: money documents, not slips. */
+    NON_SLIP_DOCUMENT,
     /** The QR's bank code is not in [Banks]; the slip still parses, it just cannot be named. */
     UNKNOWN_BANK_CODE,
     DOC_TYPE_UNKNOWN,
@@ -160,6 +162,12 @@ data class RecordDraft(
 
     /** True when the direction was inferred from a business payee, not from the slip's wording. */
     val directionInferred: Boolean = false,
+
+    /** The dataset entity this record was matched to, when there was one. */
+    val resolution: Resolution? = null,
+
+    /** The one-line explanation shown in the ledger (`โอนให้พ่อ`, `จ่ายที่ 7-Eleven`). */
+    val description: RecordDescription? = null,
 
     /**
      * Why the extractor believes what it believes, one short line per decision. It is stored with

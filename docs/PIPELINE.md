@@ -264,3 +264,43 @@ senderLine=-1 receiverLine=5 maskLine=7
 
 เช่นเดียวกัน: `Banks` รู้จัก 37 รหัส แต่ถ้าเจอรหัสใหม่ จะได้ warning `unknown-bank:xxx`
 ไม่ใช่ error — เพิ่มในตารางเมื่อเจอ
+
+## 16. Dataset → คำอธิบายอัตโนมัติ
+
+Scenario ที่ต้องการ: ผู้ใช้โอน/จ่ายผ่านแอปธนาคาร → ได้สลิป → OCR → **เทียบกับ dataset ของผู้ใช้**
+→ auto record พร้อมคำอธิบาย เช่น `โอนเงินระหว่างบัญชีของตัวเอง` / `จ่ายที่ 7-Eleven` / `โอนให้พ่อ`
+
+```
+KnownEntity(id, label, kind, names[], keywords[], accountLast4[])
+        │
+EntityResolver.resolve(record, entities) → Resolution(entityId, label, kind, matchedBy, confidence)
+        │
+Descriptions.describe(record, resolution) → RecordDescription(titleTh, titleEn, detail)
+```
+
+ลำดับหลักฐาน (สำคัญ):
+
+| ลำดับ | จับจาก | ตัวอย่าง |
+|---|---|---|
+| 1 | **ชื่อผู้รับ** ที่พิมพ์บนสลิป | `สมชาย ใจดี` → `พ่อ` |
+| 2 | **keyword** ในชื่อผู้รับ/บันทึก | `COUNTER SERVICE CO., LTD/` → `7-Eleven` |
+| 3 | **ชื่อผู้ส่ง** (เฉพาะ `INCOME`) | เงินเดือนจากบริษัทที่เคยบันทึก |
+| 4 | **เลขบัญชี 4 หลักท้าย** — *ใช้เฉพาะเมื่อไม่มีชื่อผู้รับเลย* | `x-1663` → `ตัวเอง` |
+
+> กฎข้อ 4 สำคัญ: `accountLast4` ใน record คือบัญชีของ **ผู้ส่ง** (mask ตัวแรก) ไม่ใช่ผู้รับ
+> ถ้าใช้มันจับคู่ทั้งที่สลิปมีชื่อผู้รับอยู่ จะทำให้ **จ่ายร้านค้า** กลายเป็น `โอนออกจากบัญชีตัวเอง`
+> (เจอตอน review ก่อนปล่อย)
+
+**Resolution เป็นเพียง annotation — ไม่เปลี่ยน decision**: สลิปที่ไม่มี payee ยังเป็น `DRAFT`
+(`PAYEE_MISSING`) แต่ยังได้คำอธิบายที่จริง เช่น `โอนออกจากบัญชีตัวเอง` + `•••1663`
+
+บนเครื่อง: `ocrlab/entities.json` (กดปุ่ม **Entities** ใน Lab เพื่อสร้างไฟล์ตัวอย่าง)
+
+```json
+[{ "id": "self", "label": "ตัวเอง", "kind": "SELF", "names": ["ฐิติรัตน์"],
+   "accountLast4": ["2914","1663"] },
+ { "id": "seven", "label": "7-Eleven", "kind": "MERCHANT",
+   "keywords": ["7-11","เซเว่น","counter service"] }]
+```
+
+Production: entity list มาจากฐานข้อมูล (คน/ร้าน/บัญชีที่ผู้ใช้เคยอธิบายไว้) — โค้ด pipeline ไม่ต้องแก้

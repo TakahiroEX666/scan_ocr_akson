@@ -220,11 +220,7 @@ object RecordExtractor {
         }
 
     /** A masked account line, even when OCR garbles the masks (`X-6ZS[X-X-XXX`). */
-    private fun looksLikeMask(line: String): Boolean {
-        if (PartyExtractor.MASKED_ACCOUNT.containsMatchIn(line)) return true
-        val masks = line.count { it == 'x' || it == 'X' || it == '*' || it == '•' }
-        return masks >= 3 && line.contains('-')
-    }
+    private fun looksLikeMask(line: String): Boolean = PartyExtractor.looksLikeMask(line)
 
     /** A reference/id token: the first 8+ character run with a digit, on or under its label. */
     fun findRef(lines: List<String>): TextField {
