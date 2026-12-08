@@ -57,12 +57,17 @@ class HybridTextDetector(
                         boxes = fallback.boxes,
                         failure = primary.failure ?: fallback.failure,
                         mlkitBoxes = fallback.boxes.size,
+                        // Keep the size the DB detector used: it explains why it returned nothing.
+                        inputWidth = primary.inputWidth,
+                        inputHeight = primary.inputHeight,
                     )
                 } else {
                     DetectionResult(
                         boxes = primary.boxes,
                         failure = primary.failure,
                         onnxBoxes = primary.boxes.size,
+                        inputWidth = primary.inputWidth,
+                        inputHeight = primary.inputHeight,
                     )
                 }
             }
@@ -76,6 +81,8 @@ class HybridTextDetector(
                     failure = primary.failure ?: secondary.failure,
                     onnxBoxes = primary.boxes.size,
                     mlkitBoxes = secondary.boxes.size,
+                    inputWidth = primary.inputWidth,
+                    inputHeight = primary.inputHeight,
                 )
             }
 

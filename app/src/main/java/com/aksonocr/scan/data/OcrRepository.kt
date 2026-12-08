@@ -322,6 +322,8 @@ class OcrRepository(
             detectedBoxes = linesToRead.size,
             onnxBoxes = detection.onnxBoxes,
             mlkitBoxes = detection.mlkitBoxes,
+            detInputWidth = detection.inputWidth,
+            detInputHeight = detection.inputHeight,
             emptyBoxes = emptyBoxes.toList(),
             timingsMs = mapOf(
                 "detectMs" to detectMs,

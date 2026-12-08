@@ -103,3 +103,33 @@ Bitmap ──► buildDetectionInput (ROI/realtime, upscale ≤1600)
 | det ใช้ค่าไหน และเพราะอะไร | 0.2 / 0.4 / 1.4 + resize 960 round ×32 — ตรงกับ reference `det_tiny.onnx` ตัวเดียวกัน |
 | ชื่อ KBank ยังหายเพราะอะไร | ไม่มี box ที่ตำแหน่งชื่อ (boxes=read, empty=0) — ยังไม่ใช่ parser/REC; รอผล det params ใหม่ |
 | ขั้นถัดไปคืออะไร | D1 ตรวจผล det → D2 two-tier batch → D3 ใบเสร็จ (polygon/columns) → D4 rec A/B |
+
+## 9. D1 baseline — `lab-20261209-020456.json` (รันด้วย det 0.3/0.6, input 1024×1344)
+
+ใช้ตารางนี้เทียบกับผลรันครั้งถัดไป (คอลัมน์ `onnx`/`mlkit` จะมีเฉพาะ build ใหม่)
+
+| เคส | boxes | empty | lines | decision | หมายเหตุ |
+|---|---|---|---|---|---|
+| 020159 | 11 | 0 | 11 | DRAFT | **ชื่อ KBank หาย** (ไม่มี box ที่ตำแหน่งชื่อ) |
+| 020202 | 11 | 0 | 11 | DRAFT | **ชื่อ KBank หาย** |
+| 020204 | 14 | 0 | 14 | DRAFT | payee `WONGNAI MERCHANT (QR` ขาดครึ่ง |
+| 020206 | 16 | 1 | 15 | AUTO_OK | payee เพี้ยน 1–2 ตัว (`แม่น้อ`) |
+| 020210 | 11 | 0 | 11 | DRAFT | |
+| 020214 | 15 | 0 | 15 | AUTO_OK | เคยได้ `payee=Prompt` (โลโก้) |
+| 020215 | 16 | 0 | 16 | AUTO_OK | |
+| 020217 | 16 | 0 | 16 | DRAFT | ยอด conf 0.93 → anchor เดิม 0.95 (แก้เป็น 0.90 แล้ว) |
+| 020220 | 16 | 1 | 15 | AUTO_OK | |
+| 020222 | 13 | 3 | 10 | AUTO_OK | |
+| 020224 | 14 | 1 | 13 | AUTO_OK | |
+| 020226 | 17 | 0 | 17 | AUTO_OK | |
+
+สรุป baseline: `autoOk 7 · draft 5 · reject 0 · unsafe 0` · fieldAccuracy 1.00 ทุกฟิลด์ · `lineRecall = null`
+ทุกเคส (ยังไม่มี `expect.lines[]`)
+
+### D1 checklist (เทียบผลรันใหม่)
+
+1. `page.detInputWidth × detInputHeight` = **736×960** บนสลิป KBank/SCB (996 px กว้าง) — ถ้าเป็น 1024×1344 = build เก่า
+2. `page.onnxBoxes > 0` และ `page.mlkitBoxes > 0` ⇒ hybrid ทำงานทั้งคู่
+3. `detectedBoxes` เพิ่มจาก baseline (คาด +2…+5) และมีบรรทัดชื่อใน `page.lines` ของ 020159/020202
+4. `emptyBoxes` อาจเพิ่ม — ถ้าเพิ่ม ต้องดูว่าเป็นกล่องที่ REC อ่านไม่ออก ไม่ใช่กล่องขยะ
+5. `unsafeCount` ต้อง **0** และ `autoOkCount` ไม่ลดลง (คุณภาพต้องไม่แลกมากับ recall)

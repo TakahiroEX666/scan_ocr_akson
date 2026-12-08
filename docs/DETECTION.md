@@ -48,6 +48,26 @@ channel order: BGR (reference อ่านภาพด้วย OpenCV)
 > `limitSideLen=960, thresh=0.2, boxThresh=0.4, unclipRatio=1.4`
 > (ก่อนหน้านี้เราใช้ 0.3/0.6 และป้อนภาพใหญ่กว่า ⇒ ชื่อไทยที่ mean prob ~0.45 ถูกตัดทิ้ง)
 
+คณิตศาสตร์ของการ resize อยู่ใน `pipeline/DetResize.kt` (ฟังก์ชันบริสุทธิ์ ไม่ผูก Android/ONNX)
+และถูกล็อกด้วย `DetResizeTest` — สลิป 996×1326 **ต้องเป็น 736×960** (ถ้าเปลี่ยนกลับเป็น 1024×1344
+เทสต์จะฟ้องก่อนขึ้นเครื่อง)
+
+### ตรวจว่า det รันจริงจากผลแล็บ (D1)
+
+ทุก `PageArtifact` พกค่าที่ det ใช้จริง แล้วถูก export ลง JSON:
+
+```json
+"detectedBoxes": 11, "onnxBoxes": 11, "mlkitBoxes": 11, "emptyBoxes": [...],
+"detInputWidth": 736, "detInputHeight": 960
+```
+
+| อาการ | ความหมาย |
+|---|---|
+| `detInputWidth/Height = 736×960` | รัน preprocessing ชุดใหม่แล้ว (ถ้าเป็น 1024×1344 = build เก่า) |
+| `onnxBoxes = 0` | DB det ไม่ให้กล่องเลย ⇒ ปัญหา preprocessing/โมเดล ไม่ใช่ parser |
+| `onnxBoxes > 0` + `mlkitBoxes > 0` | hybrid ทำงานทั้งสอง engine |
+| `emptyBoxes` มีค่า | det จับกล่องได้แต่ REC อ่านไม่ออก (ต่างจาก det มองไม่เห็น) |
+
 ถ้า export ใหม่เป็น RGB ให้เปลี่ยน `OnnxDbTextDetector.ChannelOrder` (มีให้เลือกอยู่แล้ว)
 
 ## 3. Postprocess (`pipeline/DbDetPostProcessor.kt`)

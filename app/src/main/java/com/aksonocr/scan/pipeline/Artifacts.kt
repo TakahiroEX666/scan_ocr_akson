@@ -88,6 +88,14 @@ data class PageArtifact(
     /** Boxes contributed by ML Kit (0 when only the DB detector ran). */
     val mlkitBoxes: Int = 0,
     /**
+     * The tensor size the DB detector fed its model (`0` when it did not run).
+     *
+     * Exported so a lab run can prove the detector preprocessing actually changed — the KBank slip
+     * must show `736×960`; `1024×1344` means the old resize is still in the build.
+     */
+    val detInputWidth: Int = 0,
+    val detInputHeight: Int = 0,
+    /**
      * Boxes that were detected but read as **empty**. They are the difference between "the name is
      * not on the slip" and "the name is there but ML Kit never boxed it" (or boxed it and the
      * recognizer returned nothing) — the one question a text log can never answer.

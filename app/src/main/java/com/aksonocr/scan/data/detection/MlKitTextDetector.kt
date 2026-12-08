@@ -23,6 +23,13 @@ data class DetectionResult(
     val onnxBoxes: Int = 0,
     /** How many boxes ML Kit contributed (0 when it did not run). */
     val mlkitBoxes: Int = 0,
+    /**
+     * The tensor size the DB detector fed its model (0 when it did not run). Recorded because a
+     * missed line only ever showed up as "the name is not in the text": without the input size you
+     * cannot tell "the model looked and found nothing" from "the model was fed the wrong image".
+     */
+    val inputWidth: Int = 0,
+    val inputHeight: Int = 0,
 )
 
 /**

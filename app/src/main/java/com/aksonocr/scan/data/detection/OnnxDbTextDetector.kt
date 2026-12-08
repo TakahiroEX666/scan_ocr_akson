@@ -8,12 +8,11 @@ import android.graphics.Bitmap
 import android.util.Log
 import com.aksonocr.scan.domain.LineBox
 import com.aksonocr.scan.pipeline.DbDetPostProcessor
+import com.aksonocr.scan.pipeline.DetResize
 import java.io.Closeable
 import java.nio.FloatBuffer
-import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.roundToInt
 
 /**
  * PaddleOCR's DB text detector over ONNX Runtime (PP-OCRv6_tiny_det and friends).
@@ -150,7 +149,14 @@ class OnnxDbTextDetector(
                         .filter { it.width >= MIN_BOX_PIXELS && it.height >= MIN_BOX_PIXELS }
                         .sortedWith(compareBy({ it.top }, { it.left }))
                         .take(maxLines)
-                    DetectionResult(lines)
+                    DetectionResult(
+                        boxes = lines,
+                        onnxBoxes = lines.size,
+                        // The size the model actually saw: the one number that proves the resize
+                        // (and therefore a new build's detection parameters) really ran.
+                        inputWidth = target.first,
+                        inputHeight = target.second,
+                    )
                 }
             }
         } catch (error: Throwable) {
@@ -160,32 +166,17 @@ class OnnxDbTextDetector(
     }
 
     /**
-     * Shrinks so the longer side is [limitSideLength] and both sides are multiples of 32, matching
-     * the reference `DetResizeForTest` (which rounds, not ceils). A small image is left at its own
-     * size — `det_tiny` was trained on ~960 px long sides and does worse on blown-up input.
+     * The tensor size this detector will feed the model.
+     *
+     * A model exported with a **fixed** input shape wins ([fixedWidth]/[fixedHeight]); otherwise the
+     * PP-OCR `DetResizeForTest` rule applies — see [DetResize], which owns the maths so it can be
+     * unit-tested without Android or ONNX (the real KBank case: 996×1326 → 736×960).
      */
     internal fun targetSize(sourceWidth: Int, sourceHeight: Int): Pair<Int, Int> {
         val fixedW = fixedWidth
         val fixedH = fixedHeight
         if (fixedW != null && fixedH != null) return fixedW to fixedH
-
-        val longSide = max(sourceWidth, sourceHeight)
-        val scale = if (longSide > limitSideLength) {
-            limitSideLength.toFloat() / longSide.toFloat()
-        } else {
-            1f
-        }
-        val cap = min(1f, maxSideLength.toFloat() / (longSide * scale).coerceAtLeast(1f))
-        val effective = scale * cap
-        val width = roundToMultipleOf32((sourceWidth * effective).roundToInt())
-        val height = roundToMultipleOf32((sourceHeight * effective).roundToInt())
-        return width to height
-    }
-
-    private fun roundToMultipleOf32(value: Int): Int {
-        val clamped = value.coerceAtLeast(SIZE_STEP)
-        // `round`, like DetResizeForTest: the reference rounds to the nearest multiple of 32.
-        return ((clamped + SIZE_STEP / 2) / SIZE_STEP) * SIZE_STEP
+        return DetResize.targetSize(sourceWidth, sourceHeight, limitSideLength, maxSideLength)
     }
 
     private fun buildInput(bitmap: Bitmap, width: Int, height: Int): OnnxTensor {
@@ -284,9 +275,8 @@ class OnnxDbTextDetector(
         private const val TAG = "AksonDet"
         private const val MIN_MODEL_BYTES = 1024
         private const val INFERENCE_THREADS = 2
-        private const val DEFAULT_LIMIT_SIDE = 960
-        private const val DEFAULT_MAX_SIDE = 2000
-        private const val SIZE_STEP = 32
+        private const val DEFAULT_LIMIT_SIDE = DetResize.DEFAULT_LIMIT_SIDE
+        private const val DEFAULT_MAX_SIDE = DetResize.DEFAULT_MAX_SIDE
         private const val MIN_BOX_PIXELS = 4
         const val DEFAULT_MAX_LINES = 300
 
