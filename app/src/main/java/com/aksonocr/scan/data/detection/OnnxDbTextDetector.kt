@@ -114,7 +114,7 @@ class OnnxDbTextDetector(
                     }
                     val shape = output.getInfo().shape
                     @Suppress("UNCHECKED_CAST")
-                    val map = flattenProb(output.value as? Array<Array<Array<FloatArray>>>)
+                    val map = flatten4d(output.value as? Array<Array<Array<FloatArray>>>)
                         ?: flatten2d(output.value as? Array<Array<FloatArray>>, shape)
                         ?: return@use DetectionResult(
                             emptyList(),
@@ -211,19 +211,24 @@ class OnnxDbTextDetector(
         }
     }
 
-    /** `[1,1,H,W]` — the usual DB export. */
-    private fun flattenProb(value: Array<Array<Array<FloatArray>>>?): Triple<FloatArray, Int, Int>? {
-        val batch = value ?: return null
-        val channel = batch.firstOrNull() ?: return null
-        val rows = channel.firstOrNull() ?: return null
-        if (rows.isEmpty()) return null
+    /**
+     * `[1,1,H,W]` — the usual DB export.
+     *
+     * ONNX Runtime hands a 4-D float tensor back as `float[][][][]`, so the batch and channel
+     * dimensions each need their own step before the rows appear. Getting this one dimension wrong
+     * is a compile error (a row would look like a whole `FloatArray`), which is how it was caught.
+     */
+    private fun flatten4d(value: Array<Array<Array<FloatArray>>>?): Triple<FloatArray, Int, Int>? {
+        val channel: Array<FloatArray> = value?.firstOrNull()?.firstOrNull() ?: return null
         val height = channel.size
-        val width = rows.size
+        val width = channel.firstOrNull()?.size ?: 0
+        if (height == 0 || width == 0) return null
+
         val flat = FloatArray(width * height)
-        for (y in 0 until height) {
-            val row = channel[y]
+        var index = 0
+        for (row: FloatArray in channel) {
             for (x in 0 until width) {
-                flat[y * width + x] = row[x]
+                flat[index++] = row[x]
             }
         }
         return Triple(flat, width, height)
@@ -234,16 +239,17 @@ class OnnxDbTextDetector(
         value: Array<Array<FloatArray>>?,
         shape: LongArray,
     ): Triple<FloatArray, Int, Int>? {
-        val rows = value ?: return null
-        if (rows.isEmpty()) return null
+        if (value == null || shape.size != 2) return null
+        val rows: Array<FloatArray> = value
         val height = rows.size
-        val width = rows.firstOrNull()?.size ?: return null
-        if (shape.size != 2) return null
+        val width = rows.firstOrNull()?.size ?: 0
+        if (height == 0 || width == 0) return null
+
         val flat = FloatArray(width * height)
-        for (y in 0 until height) {
-            val row = rows[y]
+        var index = 0
+        for (row: FloatArray in rows) {
             for (x in 0 until width) {
-                flat[y * width + x] = row[x]
+                flat[index++] = row[x]
             }
         }
         return Triple(flat, width, height)
