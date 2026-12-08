@@ -123,6 +123,9 @@ class PartyExtractorTest {
         // next. The characters are the tell.
         assertNull(PartyExtractor.cleanedName("เอคจลากร9+.an", 0))
         assertNull(PartyExtractor.cleanedName("โอมเงิมสำเร็จ. าO<e", 0))
+        // A garbled account line: six digits, so it is never a name (the old limit of eight let it
+        // through and it became a payee candidate).
+        assertNull(PartyExtractor.cleanedName("3/58-X2914-x", 0))
         // A garbled status line is still a status line: `โดนเงินสำเร็จ` is `โอนเงินสำเร็จ`.
         assertNull(PartyExtractor.cleanedName("โดนเงินสำเร็จ", 6))
         // Real names beside them must survive, including one with digits and a hyphen.

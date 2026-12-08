@@ -507,8 +507,8 @@ class OcrRepository(
      * part of the page, and keeps a line only when [PartyExtractor.cleanedName] accepts it (no bank
      * names, no captions, no amounts, no dates, no account masks).
      *
-     * Cost is bounded on purpose: [RECOVERY_STRIPS] reads of a page-height fraction the payer block
-     * occupies, and nothing at all when a name was already found.
+     * Cost is bounded on purpose: at most [MAX_RECOVERY_STRIPS] reads of a page-height fraction the
+     * payer block occupies, and nothing at all when a name was already found.
      */
     private suspend fun recoverNameLines(
         bitmap: Bitmap,
@@ -525,11 +525,16 @@ class OcrRepository(
         val regionBottom = (bitmap.height * RECOVERY_REGION_RATIO)
             .toInt()
             .coerceIn(stripHeight, bitmap.height)
-        val step = ((regionBottom - stripHeight) / (RECOVERY_STRIPS - 1)).coerceAtLeast(1)
+        // Overlap is not optional: the step must be at most (strip − one line), otherwise a printed
+        // line straddles two strips and is never read twice. On the first attempt the step was 63 px
+        // with a 96 px strip and 40 px lines (safe maximum 56 px), so no line was ever confirmed.
+        val step = (stripHeight - lineHeight).coerceAtLeast(1)
+        val lastTop = (regionBottom - stripHeight).coerceAtLeast(0)
+        val stripCount = (lastTop / step + 1).coerceIn(1, MAX_RECOVERY_STRIPS)
 
         val found = ArrayList<RecognizedLine>()
         val occurrences = ArrayList<Int>()
-        for (index in 0 until RECOVERY_STRIPS) {
+        for (index in 0 until stripCount) {
             val top = index * step
             val box = LineBox(0, top, bitmap.width, (top + stripHeight).coerceAtMost(bitmap.height))
             val crop = BitmapUtils.crop(bitmap, box) ?: continue
@@ -548,14 +553,19 @@ class OcrRepository(
                 // Overlapping strips read the same printed line twice. Comparing those two readings
                 // is the whole point: agreement promotes the payee to ENGINE_STRIP_CONFIRMED (see
                 // SafetyGate), while a single reading stays a draft.
-                val existing = found.indexOfFirst { candidate ->
-                    val score = TextMetrics.similarity(candidate.text, value)
-                    score != null && score >= SAME_READING
-                }
+                val existing = found.indexOfFirst { candidate -> sameReading(candidate.text, value) }
                 if (existing >= 0) {
                     occurrences[existing] = occurrences[existing] + 1
-                    if (recognition.confidence > found[existing].confidence) {
-                        found[existing] = found[existing].copy(
+                    val current = found[existing]
+                    // Two crops of one line differ by the neighbour's tail (`จักรินทร์ 6` vs
+                    // `จักรินทร์`), so the cleaner text wins before confidence does.
+                    val better = when {
+                        isCleaner(value, current.text) -> true
+                        isCleaner(current.text, value) -> false
+                        else -> recognition.confidence > current.confidence
+                    }
+                    if (better) {
+                        found[existing] = current.copy(
                             text = value,
                             confidence = recognition.confidence,
                             geometricConfidence = recognition.geometricConfidence,
@@ -580,16 +590,41 @@ class OcrRepository(
             } finally {
                 crop.recycle()
             }
-            if (found.size >= MAX_RECOVERED_NAMES) break
         }
-        return found.mapIndexed { position, line ->
-            if (occurrences[position] >= STRIP_CONFIRMATIONS) {
-                line.copy(engineId = ENGINE_STRIP_CONFIRMED)
-            } else {
-                line
+        // Prefer what two strips agreed on, then the more confident reading. The cap is applied
+        // *after* the sweep: stopping early is what hid the second reading of every line before.
+        val ranked = found.indices.sortedWith(
+            compareByDescending<Int> { occurrences[it] }
+                .thenByDescending { found[it].confidence },
+        )
+        return ranked
+            .take(MAX_RECOVERED_NAMES)
+            .map { position ->
+                val line = found[position]
+                if (occurrences[position] >= STRIP_CONFIRMATIONS) {
+                    line.copy(engineId = ENGINE_STRIP_CONFIRMED)
+                } else {
+                    line
+                }
             }
-        }
+            .sortedWith(compareBy({ it.box.top }, { it.box.left }))
     }
+
+    /** Letters only, so a neighbour's digits cannot stop two readings of one name from matching. */
+    private fun lettersOnly(text: String): String = ThaiText.normalize(text).filter { it.isLetter() }
+
+    /** True when two strip readings are the same printed line. */
+    private fun sameReading(left: String, right: String): Boolean {
+        val a = lettersOnly(left)
+        val b = lettersOnly(right)
+        if (a.isEmpty() || b.isEmpty()) return false
+        val score = TextMetrics.similarity(a, b) ?: return false
+        return score >= SAME_READING
+    }
+
+    /** Fewer non-letters means less of the neighbouring line leaked into the crop. */
+    private fun isCleaner(candidate: String, current: String): Boolean =
+        candidate.count { !it.isLetter() } < current.count { !it.isLetter() }
 
     private fun buildDetectionInput(
         source: Bitmap,
@@ -833,9 +868,6 @@ class OcrRepository(
 
         // ---- strip-sweep recovery (see `recoverNameLines`)
 
-        /** How many strips are read. Ten at ~2.4 line heights covers the payer block. */
-        private const val RECOVERY_STRIPS = 10
-
         /** Share of the page height the payer block occupies, top-down. */
         private const val RECOVERY_REGION_RATIO = 0.5f
 
@@ -845,8 +877,11 @@ class OcrRepository(
         private const val MIN_RECOVERY_LINE_HEIGHT = 24
         private const val MIN_RECOVERY_STRIP_HEIGHT = 40
 
+        /** How many strips at most: the overlap rule decides the real number, this is the guard. */
+        private const val MAX_RECOVERY_STRIPS = 14
+
         /** More than a few candidates means the sweep found junk, not a party. */
-        private const val MAX_RECOVERED_NAMES = 4
+        private const val MAX_RECOVERED_NAMES = 5
 
         /** Two readings this close are the same printed line. */
         private const val SAME_READING = 0.90f

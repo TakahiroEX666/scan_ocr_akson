@@ -336,8 +336,9 @@ object PartyExtractor {
         // A line that is nothing but punctuation / bullets carries no name.
         val letters = normalized.count { it.isLetter() }
         if (letters < 2) return null
-        // Long digit runs are account or reference lines.
-        if (ThaiText.digitsOnly(normalized).length >= 8) return null
+        // Long digit runs are account or reference lines. Five, not eight: the strip sweep produced
+        // `3/58-X2914-x` (six digits) that passed the name rules and became a payee candidate.
+        if (ThaiText.digitsOnly(normalized).length >= 5) return null
 
         val confidence = if (ThaiText.hasThai(normalized)) 0.75f else 0.55f
         val display = stripHonorific(normalized)
