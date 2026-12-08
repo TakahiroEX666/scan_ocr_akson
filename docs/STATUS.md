@@ -62,6 +62,8 @@ Bitmap ──► buildDetectionInput (ROI/realtime, upscale ≤1600)
 
 - **build/test ผ่าน GitHub Actions เท่านั้น** (workflow `workflow_dispatch`) — ไม่มี Gradle/SDK ในเครื่องที่ผมทำงาน
 - **ไฟล์ที่เปิดอยู่ใน editor**: การแก้จะอยู่ใน buffer จนกว่าจะ Save → **ต้อง Save ก่อน commit** (เคยทำให้ CI ฟ้อง error ซ้ำ)
+  - หลังแก้หลายไฟล์ agent **ต้องปิดท้ายด้วยรายการไฟล์ที่ต้อง Save** (เกิดขึ้นจริง 2 ครั้ง: `OnnxDbTextDetector.kt`,
+    แล้วก็ `MlKitTextDetector.kt` ที่ทำให้ CI ฟ้อง `Unresolved reference 'inputWidth'`)
 - อย่ารัน `cargo fmt` ทั้ง crate (ดู `AGENTS.md`), Rust tests: `mkdir -p build && cd src-tauri && cargo test --lib`
 - หลังแก้ทุกครั้ง: ตรวจวงเล็บ/ปีกกา (ตัวนับที่ข้าม string/comment) + รัน simulation ของ logic ที่เพิ่งแก้ ถ้าทำได้
 
