@@ -30,7 +30,7 @@ object SlipProfiles {
         SlipProfile(
             id = "kbank_kplus",
             displayName = "K PLUS",
-            anchors = listOf("k plus", "kplus", "k+", "kbank", "เคแบงก์", "กสิกรไทย", "เคพลัส", "kasikorn"),
+            anchors = listOf("k plus", "kplus", "kbank", "เคแบงก์", "กสิกรไทย", "เคพลัส", "kasikorn"),
             botCodes = listOf("004"),
             alwaysPrintsQr = true,
         ),
@@ -137,8 +137,11 @@ object SlipProfiles {
             var score = 0
             for (anchor in profile.anchors) {
                 val foldedAnchor = ThaiText.fold(anchor)
-                if (foldedAnchor.isEmpty()) continue
-                if (foldedHeader.any { it.contains(foldedAnchor) }) score++
+                // Very short anchors (`K+` folds to `k`) match almost any header, so they are
+                // ignored; longer anchors are worth more, which makes a distinctive phrase
+                // (`make by kbank`) always beat a stray bank word.
+                if (foldedAnchor.length < MIN_ANCHOR_LENGTH) continue
+                if (foldedHeader.any { it.contains(foldedAnchor) }) score += foldedAnchor.length
             }
             if (score > bestScore) {
                 bestScore = score
@@ -147,4 +150,6 @@ object SlipProfiles {
         }
         return best
     }
+
+    private const val MIN_ANCHOR_LENGTH = 3
 }

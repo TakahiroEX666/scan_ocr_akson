@@ -116,10 +116,13 @@ class AmountParserTest {
     @Test
     fun `a bank profile can add its own amount labels`() {
         // A label only one bank prints: the generic rules do not know it, the profile does.
-        val lines = listOf("ยอดใช้จ่าย", "1,234.00")
+        val lines = listOf("ยอดที่ต้องชำระ", "1,234.00")
 
         assertEquals(false, AmountParser.candidates(lines).any { it.hasLabel })
-        assertEquals(true, AmountParser.candidates(lines, listOf("ยอดใช้จ่าย")).any { it.hasLabel })
+        assertEquals(
+            true,
+            AmountParser.candidates(lines, listOf("ยอดที่ต้องชำระ")).any { it.hasLabel },
+        )
     }
 
     @Test
@@ -156,9 +159,22 @@ class AmountParserTest {
 
     @Test
     fun `a per-scheme amount label is recognised`() {
-        // เป๋าตัง prints `ค่าสินค้า` above the goods value.
-        val main = AmountParser.pickMain(AmountParser.candidates(listOf("ค่าสินค้า 105.00")))
+        // เป๋าตัง prints `จำนวนเงินที่ชำระ` above the amount actually paid.
+        val main = AmountParser.pickMain(AmountParser.candidates(listOf("จำนวนเงินที่ชำระ 105.00")))
         assertEquals(10500L, main?.satang)
         assertEquals(true, main?.hasLabel)
+    }
+
+    @Test
+    fun `a goods subtotal is not the amount label`() {
+        // เป๋าตัง has three money-shaped numbers (goods 105 / discount -63 / paid 42). Only the paid
+        // amount is labelled as such, and that is what must win — a generic `ค่าสินค้า` would tie
+        // with it and pick the goods value instead.
+        val lines = listOf("ค่าสินค้า", "105.00", "จำนวนเงินที่ชำระ", "42.00")
+        val candidates = AmountParser.candidates(lines)
+
+        assertEquals(false, candidates.any { it.lineIndex == 1 && it.hasLabel })
+        assertEquals(true, candidates.any { it.lineIndex == 3 && it.hasLabel })
+        assertEquals(4200L, AmountParser.pickMain(candidates)?.satang)
     }
 }

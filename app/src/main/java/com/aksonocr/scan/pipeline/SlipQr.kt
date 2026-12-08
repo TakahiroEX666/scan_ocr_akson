@@ -101,7 +101,10 @@ object SlipQr {
             val reference = field("02")
                 ?: return QrParse.Rejected(ReasonCode.QR_UNRECOGNISED, "BOT QR without reference")
             if (Banks.byCode(bank) == null) warnings += "unknown-bank:$bank"
-            field("51")?.let { country -> if (country.uppercase() != "TH") warnings += "country:$country" }
+            // Tag 51 (country) is a top-level tag, not part of the root template.
+            top.firstOrNull { it.tag == "51" }?.value?.let { country ->
+                if (country.uppercase() != "TH") warnings += "country:$country"
+            }
             return QrParse.Parsed(
                 SlipQrPayload(
                     kind = QrKind.BOT_SLIP_VERIFY,

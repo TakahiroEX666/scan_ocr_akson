@@ -26,7 +26,9 @@ object DateExtractor {
     private val TIME_WITH_MARKER = Regex("""(?<!\d)(\d{1,2})[.](\d{2})\s*(?:น\.?|u\.?)""")
 
     /** `day` + Thai month token + `year`, with no assumption about dots or spaces. */
-    private val MONTH_TOKEN_DATE = Regex("""(\d{1,2})([ก-ฮ]{2,6})(\d{2,4})""")
+    // The class must cover Thai vowels (เ แ โ ใ ไ are U+0E40–U+0E44) which sit **outside** ก–ฮ,
+    // otherwise a token like `เนย` (how `เม.ย.` comes back) can never match.
+    private val MONTH_TOKEN_DATE = Regex("""(\d{1,2})([\u0E01-\u0E4E]{2,6})(\d{2,4})""")
 
     /** Dotless Thai month abbreviations. */
     private val MONTH_TOKENS = mapOf(
@@ -43,7 +45,6 @@ object DateExtractor {
         "เมนย" to "เมย",
         "เมข" to "เมย",
         "นย" to "มค",
-        "มคก" to "มค",
     )
 
     /** Two-digit years from this value up are Buddhist era: `25yy` is 2007–2056 CE, while a

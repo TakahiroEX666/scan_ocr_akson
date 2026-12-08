@@ -104,11 +104,17 @@ gradle testDebugUnitTest
 
 - `LinePreprocessorTest` — BGR order, normalisation, bucket 16, zero padding, fixed width
 - `ThaiTextTest` — เลขไทย→ASCII, zero-width, NFC, fold สำหรับเทียบ label ที่ OCR ใส่ช่องว่าง
-- `AmountParserTest` — satang, comma/period confusion, label scoring, เลขไทย, กัน reference/time
-- `DateExtractorTest` — ปี 2 หลัก (พ.ศ. ≥ 50), ISO มาก่อน numeric, วันในอนาคต, expiry
+- `AmountParserTest` — satang, comma/period confusion, label scoring, label 2 บรรทัดบน, เลขไทย, กัน reference/time
+- `AmountParserTest` (goods) — `ค่าสินค้า` ไม่ใช่ label ของยอดจ่าย (เป๋าตัง 105/−63/42)
+- `DateExtractorTest` — ปี 2 หลัก (พ.ศ. ≥ 50), ISO มาก่อน numeric, วันในอนาคต, expiry, เดือนที่ OCR เพี้ยน
 - `SlipQrTest` — CRC-16 standard vector, BOT/TrueMoney, CRC 3 หลัก, ปฏิเสธ PromptPay
+- `SlipQrVariantsTest` — bank code ไม่รู้จัก, country ≠ TH, CRC สั้น, QR ถูกแก้, TrueMoney event type
+- `SlipProfilesTest` — code 004 ที่มี 2 แอป, scheme ที่ไม่มี bank code (เป๋าตัง/GSB)
+- `BanksTest` — ตารางรหัสธนาคาร BOT
 - `RowSegmenterTest` — จัดแถวตาม geometry, ข้ามแถวยอดคงเหลือ
-- `SafetyGateTest` — ทุกเงื่อนไขที่บล็อก auto-import + `unsafeAutoOk`
+- `SafetyGateTest` — ทุกเงื่อนไขที่บล็อก auto-import, `AMOUNT_STRUCTURAL`, `DATE_FROM_FILE`, `unsafeAutoOk`
+- `AdviceTest` — advisor ต้องลดระดับได้อย่างเดียว (ห้ามเลื่อน DRAFT ขึ้น AUTO_OK)
+- `SlipPipelineTest` — สลิป make by KBank จริง: label หาย, วันที่เพี้ยน, self-transfer, diagnostics
 
 ## OCR Lab (วัดผลจริงบนเครื่อง)
 

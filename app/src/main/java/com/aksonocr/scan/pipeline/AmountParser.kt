@@ -18,7 +18,7 @@ object AmountParser {
     /** Labels that mean "this is the transfer/payment amount". */
     val AMOUNT_LABELS: List<String> = listOf(
         "จำนวนเงิน", "จำนวน", "ยอดโอน", "ยอดเงิน", "ยอดชำระ", "ยอดใช้จ่าย", "จำนวนเงินที่ชำระ",
-        "ค่าสินค้า", "ยอดรวม", "รวมทั้งสิ้น", "ยอดสุทธิ", "สุทธิ", "amount", "transfer amount",
+        "ยอดรวม", "รวมทั้งสิ้น", "ยอดสุทธิ", "สุทธิ", "amount", "transfer amount",
         "total", "grand total", "net total",
     )
 
@@ -139,7 +139,8 @@ object AmountParser {
 
     /**
      * True when one of the two lines above is a label with no number of its own:
-     * `จำนวน`, `จำนวนเงิน`, `ค่าสินค้า`. A balance or a fee line is not an amount label.
+     * `จำนวน`, `จำนวนเงิน`, or a label a bank profile adds. A balance or a fee line is not an
+     * amount label.
      */
     private fun hasLabelAbove(lines: List<String>, index: Int, labels: List<String>): Boolean {
         for (step in 1..LABEL_LOOKBACK) {
