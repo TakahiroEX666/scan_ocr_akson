@@ -61,6 +61,20 @@ class DateExtractorTest {
     }
 
     @Test
+    fun `a thai month with a broken dot is still parsed`() {
+        assertEquals("2026-12-08", DateExtractor.extract(listOf("08 ธ.ค, 2569 00:49"), "").firstOrNull()?.iso)
+        assertEquals("2026-12-08", DateExtractor.extract(listOf("08 ธ ค 2569"), "").firstOrNull()?.iso)
+        assertEquals("2026-12-08", DateExtractor.extract(listOf("08ธค2569"), "").firstOrNull()?.iso)
+    }
+
+    @Test
+    fun `a date split over two lines is joined`() {
+        val hit = DateExtractor.extract(listOf("08", "ธ.ค. 2569 00:49"), "").firstOrNull()
+        assertEquals("2026-12-08", hit?.iso)
+        assertEquals("00:49", hit?.timeText)
+    }
+
+    @Test
     fun `an impossible day is rejected`() {
         assertEquals(0, DateExtractor.extract(listOf("31/02/26"), todayIso = "").size)
     }

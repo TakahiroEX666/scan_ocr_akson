@@ -51,7 +51,8 @@ enum class ReasonCode {
     AMOUNT_FOUND,
     AMOUNT_FROM_QR,
     AMOUNT_LABELED,
-    AMOUNT_CONFIRMED_TWICE,
+    /** The amount has a second source: a label plus a currency or decimals, or it is printed twice. */
+    AMOUNT_CONFIRMED,
     AMOUNT_UNCONFIRMED,
     AMOUNT_MISSING,
     AMOUNT_LOW_CONFIDENCE,

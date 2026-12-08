@@ -96,6 +96,15 @@ object FinancePipeline {
         if (decided.size > 1) reasons += ReasonCode.MULTIPLE_RECORDS
         reasons += classification.reasons
 
+        val notes = buildList {
+            addAll(buildNotes(normalized, classification))
+            // Why a date is missing matters more than that it is missing: show the lines that
+            // look like one so the lab log (and the next parser fix) has something to go on.
+            if (decided.none { !it.record.dateIso.isEmpty }) {
+                addAll(dateHints(normalized))
+            }
+        }
+
         return RunRecord(
             inputHash = inputHash,
             docType = classification.docType,
@@ -106,7 +115,7 @@ object FinancePipeline {
             reasons = reasons.toList(),
             createdAtEpochMs = createdAtEpochMs,
             versions = normalized.versions,
-            notes = buildNotes(normalized, classification),
+            notes = notes,
         )
     }
 
@@ -156,4 +165,13 @@ object FinancePipeline {
             if (page.upsideDown) add("read upside down (180°)")
             page.qrRaw?.let { add("qr=${it.take(24)}…") }
         }
+
+    /** Up to three lines that carry a digit and a separator, i.e. plausible date lines. */
+    private fun dateHints(page: PageArtifact): List<String> = page.normalizedLines
+        .filter { line ->
+            line.any { it.isDigit() } &&
+                (line.contains('/') || line.contains('-') || line.contains(':') || line.contains('.'))
+        }
+        .take(3)
+        .map { "date-like: $it" }
 }

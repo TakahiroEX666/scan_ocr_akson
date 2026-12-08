@@ -51,6 +51,8 @@ object AmountParser {
         val hasLabel: Boolean,
         val hasCurrency: Boolean,
         val hasDecimals: Boolean,
+        /** True when the label is on the line above (the K PLUS / make layout). */
+        val labelFromPreviousLine: Boolean = false,
     ) {
         /** Score used by [pickMain]; label beats currency beats decimals. */
         val score: Int
@@ -60,12 +62,21 @@ object AmountParser {
     /** All plausible amounts on the page, in reading order. */
     fun candidates(lines: List<String>): List<Candidate> {
         val out = ArrayList<Candidate>()
-        lines.forEachIndexed { index, rawLine ->
-            val line = ThaiText.normalize(rawLine)
-            if (line.isEmpty()) return@forEachIndexed
+        val normalized = lines.map { ThaiText.normalize(it) }
+        for (index in normalized.indices) {
+            val line = normalized[index]
+            if (line.isEmpty()) continue
+            if (EXCLUDED_LABELS.any { ThaiText.containsFolded(line, it) }) continue
+
             val folded = ThaiText.fold(line)
-            val hasLabel = AMOUNT_LABELS.any { ThaiText.fold(it).let { label -> label.isNotEmpty() && folded.contains(label) } }
-            if (EXCLUDED_LABELS.any { ThaiText.containsFolded(line, it) }) return@forEachIndexed
+            val labelOnLine = AMOUNT_LABELS.any { label ->
+                val foldedLabel = ThaiText.fold(label)
+                foldedLabel.isNotEmpty() && folded.contains(foldedLabel)
+            }
+            // A slip may print the label on its own line with the value underneath
+            // (`จำนวน` / `587.27 บาท`, which is how make by KBank and K PLUS print it).
+            val labelAbove = !labelOnLine && index > 0 && labelLineAbove(normalized[index - 1])
+            val hasLabel = labelOnLine || labelAbove
 
             val hasCurrency = CURRENCY_MARKERS.any { ThaiText.containsFolded(line, it) } ||
                 line.contains('฿')
@@ -94,10 +105,22 @@ object AmountParser {
                     hasLabel = hasLabel,
                     hasCurrency = hasCurrency,
                     hasDecimals = hasDecimals,
+                    labelFromPreviousLine = labelAbove,
                 )
             }
         }
         return out
+    }
+
+    /**
+     * True when a line is a label with no number of its own: `จำนวน`, `จำนวนเงิน`,
+     * `จำนวนเงิน (บาท)`. A balance or a fee line is not an amount label.
+     */
+    private fun labelLineAbove(previousLine: String): Boolean {
+        if (previousLine.isEmpty()) return false
+        if (ThaiText.digitsOnly(previousLine).isNotEmpty()) return false
+        if (EXCLUDED_LABELS.any { ThaiText.containsFolded(previousLine, it) }) return false
+        return AMOUNT_LABELS.any { ThaiText.containsFolded(previousLine, it) }
     }
 
     /**

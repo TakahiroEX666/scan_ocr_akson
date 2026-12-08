@@ -44,14 +44,29 @@ object DateExtractor {
     /** Every date found on the page, in reading order. */
     fun extract(lines: List<String>, todayIso: String): List<Hit> {
         val hits = ArrayList<Hit>()
-        lines.forEachIndexed { index, rawLine ->
-            val line = ThaiText.normalize(rawLine)
-            if (line.isEmpty()) return@forEachIndexed
-            val iso = isoDate(line) ?: numericDate(line) ?: thaiMonthDate(line)
-                ?: return@forEachIndexed
+        for (index in lines.indices) {
+            val line = ThaiText.normalize(lines[index])
+            if (line.isEmpty()) continue
+
+            var iso = isoDate(line) ?: numericDate(line) ?: thaiMonthDate(line)
+            var timeText = timeOn(line)
+
+            // OCR sometimes splits a date across two lines (`08` / `ธ.ค. 2569 00:49`).
+            // Only a line with nothing but digits is joined with the next one, so an amount
+            // is never mistaken for a day.
+            if (iso == null && line.all { it.isDigit() || it.isWhitespace() }) {
+                val next = lines.getOrNull(index + 1)?.let { ThaiText.normalize(it) }
+                if (next != null && next.isNotEmpty()) {
+                    val merged = "$line $next"
+                    iso = numericDate(merged) ?: thaiMonthDate(merged)
+                    if (iso != null) timeText = timeOn(next)
+                }
+            }
+
+            if (iso == null) continue
             hits += Hit(
                 iso = iso,
-                timeText = timeOn(line),
+                timeText = timeText,
                 lineIndex = index,
                 inFuture = todayIso.isNotEmpty() && iso > todayIso,
             )
@@ -123,7 +138,13 @@ object DateExtractor {
         // ThaiDateParser's own numeric pattern would accept an impossible date such as
         // `31/02/26` and hand back `1983-02-31`.
         if (!ThaiText.hasThai(line)) return null
-        return ThaiDateParser.parse(line)?.toIso()
+        ThaiDateParser.parse(line)?.let { return it.toIso() }
+
+        // OCR loses or moves the dot of a Thai month abbreviation (`ธ.ค.` -> `ธ.ค,` / `ธ ค`).
+        // Retry on a copy that keeps only letters and digits, so the month token can match.
+        val compact = line.filter { it.isLetterOrDigit() }
+        if (compact == line || compact.isEmpty()) return null
+        return ThaiDateParser.parse(compact)?.toIso()
     }
 
     private fun validDate(year: Int, month: Int, day: Int): String? {

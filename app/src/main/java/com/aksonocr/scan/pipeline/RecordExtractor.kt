@@ -35,7 +35,7 @@ object RecordExtractor {
                 satang = main.satang,
                 provenance = Provenance(
                     source = if (main.hasLabel) FieldSource.PROFILE_RULE else FieldSource.THAI_OCR,
-                    confidence = if (main.hasLabel) 0.85f else if (main.hasCurrency) 0.7f else 0.6f,
+                    confidence = amountConfidence(main),
                     lineIndex = main.lineIndex,
                 ),
             )
@@ -104,6 +104,21 @@ object RecordExtractor {
         )
     }
 
+    /**
+     * How much to trust an amount, from the evidence around it.
+     *
+     * A labelled amount with a currency and decimals (`จำนวน` / `587.27 บาท`) is as good as this
+     * pipeline gets; a bare decimal somewhere on the page is not (it may be a fee, a subtotal or
+     * a time). [SafetyGate] refuses to auto-import anything under 0.8.
+     */
+    private fun amountConfidence(candidate: AmountParser.Candidate): Float = when {
+        candidate.hasLabel && candidate.hasCurrency && candidate.hasDecimals -> 0.92f
+        candidate.hasLabel && (candidate.hasCurrency || candidate.hasDecimals) -> 0.85f
+        candidate.hasLabel -> 0.8f
+        candidate.hasCurrency && candidate.hasDecimals -> 0.72f
+        else -> 0.6f
+    }
+
     /** A reference/id token: the first 8+ character run with a digit, on or under its label. */
     fun findRef(lines: List<String>): TextField {
         for ((index, line) in lines.withIndex()) {
@@ -143,10 +158,21 @@ object RecordExtractor {
     private fun findFee(lines: List<String>): MoneyField {
         for ((index, line) in lines.withIndex()) {
             if (!ThaiText.containsAnyFolded(line, FEE_LABELS)) continue
-            val candidate = AmountParser.candidates(listOf(line)).firstOrNull() ?: continue
+            // The value sits on the same line or on the one below (`ค่าธรรมเนียม` / `0.00 บาท`).
+            val onSameLine = AmountParser.candidates(listOf(line)).firstOrNull()
+            val onNextLine = if (onSameLine == null) {
+                lines.getOrNull(index + 1)?.let { AmountParser.candidates(listOf(it)).firstOrNull() }
+            } else {
+                null
+            }
+            val candidate = onSameLine ?: onNextLine ?: continue
             return MoneyField(
                 satang = candidate.satang,
-                provenance = Provenance(FieldSource.THAI_OCR, 0.8f, index),
+                provenance = Provenance(
+                    FieldSource.THAI_OCR,
+                    0.8f,
+                    if (onSameLine != null) index else index + 1,
+                ),
             )
         }
         return MoneyField.EMPTY

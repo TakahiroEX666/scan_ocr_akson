@@ -139,7 +139,8 @@ class LabActivity : AppCompatActivity() {
         cases = LabCases.load(TrainingStore.casesDirectory(this))
         logLine("found ${cases.size} cases (${cases.count { it.hasExpected }} with expect.json)")
         lastRuns.clear()
-        lastSummary = null
+        // `lastSummary` is kept on purpose: "Export last run" right after accepting a golden
+        // should still find the run it belongs to.
     }
 
     private fun runAll() {
@@ -226,6 +227,7 @@ class LabActivity : AppCompatActivity() {
     private fun logCase(score: CaseScore) {
         val builder = StringBuilder("• ${score.caseId}")
         score.docType?.let { builder.append(" · ").append(it) }
+        score.profileId?.let { builder.append("/").append(it) }
         if (score.fields.isNotEmpty()) {
             builder.append(" · ")
             builder.append(
@@ -238,11 +240,16 @@ class LabActivity : AppCompatActivity() {
         score.decision?.let { builder.append(" · ").append(it) }
         if (score.unsafe) builder.append(" · UNSAFE")
         builder.append(" · ").append(score.durationMs).append("ms")
+        builder.append(" (det=").append(score.detectMs)
+            .append(" rec=").append(score.recognizeMs)
+            .append(" qr=").append(score.qrMs).append(")")
         logLine(builder.toString())
         score.message?.let { logLine("   ! $it") }
         if (score.reasons.isNotEmpty()) {
             logLine("   reasons: ${score.reasons.joinToString(",")}")
         }
+        // Notes carry the pipeline's own diagnostics (profile, QR prefix, date-like lines).
+        score.run?.notes?.take(4)?.forEach { logLine("   note: $it") }
     }
 
     private fun logSummary(summary: LabSummary) {

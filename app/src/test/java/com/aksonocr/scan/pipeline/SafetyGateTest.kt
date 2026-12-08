@@ -55,7 +55,7 @@ class SafetyGateTest {
         val decided = SafetyGate.decide(draft(), page(), validQr(), TODAY)
         assertEquals(Decision.AUTO_OK, decided.decision)
         assertFalse(decided.reasons.contains(ReasonCode.NEEDS_REVIEW))
-        assertTrue(decided.reasons.contains(ReasonCode.AMOUNT_CONFIRMED_TWICE))
+        assertTrue(decided.reasons.contains(ReasonCode.AMOUNT_CONFIRMED))
     }
 
     @Test

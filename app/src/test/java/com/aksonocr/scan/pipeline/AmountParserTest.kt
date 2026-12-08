@@ -86,4 +86,30 @@ class AmountParserTest {
         val withBaht = AmountParser.candidates(listOf("250 บาท"))
         assertEquals(25000L, AmountParser.pickMain(withBaht)?.satang)
     }
+
+    @Test
+    fun `a label on the line above still labels the amount`() {
+        // make by KBank / K PLUS print `จำนวน` above the value.
+        val lines = listOf("จำนวน", "587.27 บาท", "ค่าธรรมเนียม", "0.00 บาท")
+        val main = AmountParser.pickMain(AmountParser.candidates(lines))
+
+        assertEquals(58727L, main?.satang)
+        assertEquals(1, main?.lineIndex)
+        assertEquals(true, main?.hasLabel)
+        assertEquals(true, main?.labelFromPreviousLine)
+        assertEquals(true, main?.hasCurrency)
+    }
+
+    @Test
+    fun `a balance label above is not an amount label`() {
+        val candidates = AmountParser.candidates(listOf("คงเหลือ", "5,000.00"))
+        assertEquals(false, candidates.any { it.hasLabel })
+    }
+
+    @Test
+    fun `a label above with its own number does not label the next line`() {
+        val candidates = AmountParser.candidates(listOf("ยอดชำระ 1,250.00", "250.00"))
+        val second = candidates.firstOrNull { it.lineIndex == 1 }
+        assertEquals(false, second?.labelFromPreviousLine)
+    }
 }

@@ -48,7 +48,7 @@ object SafetyGate {
                 else -> Unit
             }
             if (draft.amountConfirmed) {
-                reasons += ReasonCode.AMOUNT_CONFIRMED_TWICE
+                reasons += ReasonCode.AMOUNT_CONFIRMED
             } else {
                 reasons += ReasonCode.AMOUNT_UNCONFIRMED
                 blockers += ReasonCode.AMOUNT_UNCONFIRMED

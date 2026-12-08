@@ -52,6 +52,10 @@ adb pull /sdcard/Android/data/com.aksonocr.scan/files/ocrlab
 หลักการ: **field มาก่อน text** — `amountSatang/dateIso/kind/payee` คือสิ่งที่ต้องถูก
 ส่วน `ocrText` ใช้คำนวณ CER เท่านั้น (ถ้าไม่ใส่มา ก็ไม่เป็นไร)
 
+**ฟิลด์ไหนไม่ใส่ (หรือเป็น `null`) = ฟิลด์นั้น “ไม่ได้วัด”** ไม่ใช่ “ผิด” —
+เช่น `expect.json` ที่ไม่มี `dateIso` จะไม่ถูกนับใน accuracy ของ `date`
+(ก่อนหน้านี้มันถูกนับเป็น 0.00 ซึ่งทำให้ตัวเลข accuracy ตกโดยไม่มีสาเหตุ)
+
 - `amountSatang` เป็นสตางค์ (1 บาท = 100) — `125000` = 1,250.00 บาท
 - `payee` ใช้เทียบแบบ fold (ไม่สนช่องว่าง/เครื่องหมาย) และถือว่า match ที่ ≥ 80 % similarity
 - `decision` ใช้เมื่อต้องการล็อกพฤติกรรมของ safety gate ด้วย
@@ -63,15 +67,18 @@ adb pull /sdcard/Android/data/com.aksonocr.scan/files/ocrlab
 | **Reload cases** | อ่านโฟลเดอร์ `cases/` ใหม่ |
 | **Run all** | รันทุกเคสด้วย pipeline จริง แล้วพิมพ์ผลต่อเคส + สรุป + export JSON อัตโนมัติ |
 | **Import image as case** | เลือกภาพจากเครื่อง → สร้าง `cases/case-<เวลา>/image.*` |
-| **Accept last run as golden** | เขียน `expect.json` จากผลรอบล่าสุด (snapshot test) |
+| **Accept last run as golden** | เขียน `expect.json` จากผลรอบล่าสุด (snapshot) — **ไม่เขียน `ocrText`** เพราะ CER ที่ 0 โดยโครงสร้างไม่มีความหมาย |
 | **Export last run** | เขียน `results/lab-<เวลา>.json` อีกครั้ง |
 
 ผลที่พิมพ์ต่อเคส:
 
 ```
-• case-20260120-101500 · SLIP · amount✓ date✓ kind✓ payee✓ ref✗ decision✓ · cer=0.041 · AUTO_OK · 842ms
-   reasons: AMOUNT_FOUND,AMOUNT_CONFIRMED_TWICE,...
+• case-20261208-064818 · SLIP/kbank_make · amount✓ date✓ kind✓ payee✓ ref✓ decision✓ · AUTO_OK · 1459ms (det=210 rec=1040 qr=48)
+   reasons: AMOUNT_FOUND,AMOUNT_LABELED,AMOUNT_CONFIRMED,DATE_FROM_TEXT,DIRECTION_CONFIRMED,QR_PRESENT
 ```
+
+- `det=… rec=… qr=…` คือเวลาของแต่ละ stage (มิลลิวินาที) — ถ้า `rec` โตผิดปกติ ให้ดูจำนวนบรรทัด/ความกว้างภาพ
+- `profile` ต่อท้าย docType (`SLIP/kbank_make`) บอกว่าจับคู่กับ profile ไหน
 
 สรุปท้ายรอบ:
 
@@ -137,5 +144,7 @@ val replayed = FinancePipeline.analyze(run.page, todayIso = "2026-01-20")
 - `ML Kit` และ `ONNX` ให้ผลต่างกันตามอุปกรณ์/เธรด → เทียบผลข้ามเครื่องไม่ได้แม่น 100 %
   ให้เทียบ "เครื่องเดิม + โมเดลเดิม" เท่านั้น
 - เคสที่มี `expect.json` ว่าง/ไม่มี จะไม่ถูกนับใน `accuracy` (แต่ยังถูกนับใน `unsafe`)
-- `ocrText` ที่ accept เป็น golden จะผูกกับโมเดลปัจจุบัน ถ้าเปลี่ยนโมเดลต้องยอมรับ CER ที่เพิ่มขึ้น
-  หรือ regenerate golden อย่างตั้งใจ
+- **golden ที่ accept ไว้ก่อนแก้ bug ต้อง accept ใหม่**: ถ้า `expect.json` ถูกเขียนจากรอบที่ผลยังผิด
+  (เช่น `dateIso: null` หรือ `decision: "DRAFT"`) หลังแก้โค้ดมันจะกลายเป็น "ผิด" ทันที
+  → วิธีที่ถูกคือ **run all → ตรวจว่าผลถูก → Accept as golden อีกรอบ** (หรือลบ `expect.json` ทิ้ง)
+- `ocrText` ไม่ถูกเขียนตอน accept golden — ถ้าต้องการวัด CER ต้องเขียน transcript เองด้วยมือ

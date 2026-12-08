@@ -42,6 +42,10 @@ data class CaseScore(
     val caseId: String,
     val message: String? = null,
     val durationMs: Long = 0L,
+    val detectMs: Long = 0L,
+    val recognizeMs: Long = 0L,
+    val qrMs: Long = 0L,
+    val profileId: String? = null,
     val docType: String? = null,
     val docTypeExpected: String? = null,
     val docTypeMatch: Boolean? = null,
@@ -126,17 +130,24 @@ class LabRunner(
 
         if (expected != null && expected.records.isNotEmpty()) {
             val exp = expected.records.first()
-            fields += compareText("amount", exp.amountSatang?.toString(), record?.amount?.satang?.toString())
-            fields += compareText("date", exp.dateIso, record?.dateIso?.value)
-            fields += compareText("kind", exp.kind, record?.kind?.name)
-            fields += comparePayee("payee", exp.payee, record?.payee?.value)
-            fields += compareText("ref", exp.ref, record?.ref?.value)
-            fields += compareText("decision", exp.decision, decided?.decision?.name)
+            // A field with no expectation is **not measured**, not a miss: otherwise a case whose
+            // golden has no date would report date=0.00 and drag the accuracy down for no reason.
+            compareText("amount", exp.amountSatang?.toString(), record?.amount?.satang?.toString())
+                ?.let { fields += it }
+            compareText("date", exp.dateIso, record?.dateIso?.value)?.let { fields += it }
+            compareText("kind", exp.kind, record?.kind?.name)?.let { fields += it }
+            comparePayee("payee", exp.payee, record?.payee?.value)?.let { fields += it }
+            compareText("ref", exp.ref, record?.ref?.value)?.let { fields += it }
+            compareText("decision", exp.decision, decided?.decision?.name)?.let { fields += it }
         }
 
         return CaseScore(
             caseId = labCase.id,
             durationMs = System.currentTimeMillis() - startedAt,
+            detectMs = run?.page?.timingsMs?.get("detectMs") ?: 0L,
+            recognizeMs = run?.page?.timingsMs?.get("recognizeMs") ?: 0L,
+            qrMs = run?.page?.timingsMs?.get("qrMs") ?: 0L,
+            profileId = run?.profileId,
             docType = run?.docType?.name,
             docTypeExpected = expected?.docType,
             docTypeMatch = expected?.docType?.let { it == run?.docType?.name },
@@ -195,7 +206,13 @@ class LabRunner(
         null
     }
 
-    /** Builds an `expect.json` from a finished run ("accept as golden"). */
+    /**
+     * Builds an `expect.json` from a finished run ("accept as golden").
+     *
+     * `ocrText` is deliberately **not** copied: a snapshot of the text the model just produced
+     * would make CER trivially 0 and hide every future regression. Write it by hand when you
+     * want the text itself scored.
+     */
     fun expectedFrom(run: RunRecord): ExpectedCase = ExpectedCase(
         docType = run.docType.name,
         records = run.records.map { decided ->
@@ -208,31 +225,35 @@ class LabRunner(
                 decision = decided.decision.name,
             )
         },
-        ocrText = run.page.text,
+        ocrText = null,
         note = "accepted ${SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date())}",
     )
 
     private fun deviceLabel(): String =
         "${Build.MANUFACTURER} ${Build.MODEL} / Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})"
 
-    private fun compareText(field: String, expected: String?, actual: String?): FieldScore {
-        val expectedValue = expected?.trim()
+    private fun compareText(field: String, expected: String?, actual: String?): FieldScore? {
+        // No expectation -> the field is not part of this case's score.
+        if (expected.isNullOrBlank()) return null
+        val expectedValue = expected.trim()
         val actualValue = actual?.trim()
-        val match = when {
-            expectedValue == null -> false
-            else -> expectedValue.equals(actualValue, ignoreCase = true)
-        }
-        return FieldScore(field = field, expected = expectedValue, actual = actualValue, match = match)
+        return FieldScore(
+            field = field,
+            expected = expectedValue,
+            actual = actualValue,
+            match = expectedValue.equals(actualValue, ignoreCase = true),
+        )
     }
 
-    private fun comparePayee(field: String, expected: String?, actual: String?): FieldScore {
-        val similarity = TextMetrics.similarity(expected, actual)
+    private fun comparePayee(field: String, expected: String?, actual: String?): FieldScore? {
+        if (expected.isNullOrBlank()) return null
+        val similarity = TextMetrics.similarity(expected, actual) ?: return null
         return FieldScore(
             field = field,
             expected = expected,
             actual = actual,
             // A payee is a name, not an id: 80 % of the folded characters is the same shop.
-            match = similarity != null && similarity >= PAYEE_MATCH_THRESHOLD,
+            match = similarity >= PAYEE_MATCH_THRESHOLD,
         )
     }
 

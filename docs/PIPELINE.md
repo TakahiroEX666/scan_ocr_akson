@@ -54,12 +54,18 @@ enum class FieldSource { QR, THAI_OCR, MASKED_ANCHOR, PROFILE_RULE, RECEIPT_TOTA
 
 | เอกสาร | แหล่งยืนยันที่สอง |
 |---|---|
-| สลิปโอนเงิน | ยอดพิมพ์ซ้ำสองบรรทัด / label + สกุลเงินหรือทศนิยม |
+| สลิปโอนเงิน | ยอดมี label กำกับ (บรรทัดเดียวกัน **หรือบรรทัดบน**) + สกุลเงิน/ทศนิยม, หรือยอดพิมพ์ซ้ำสองบรรทัด |
 | ใบเสร็จ | `subtotal + VAT − discount = total` |
 | ภาพหน้าจอ | แต่ละแถวมีทั้งวันที่และยอดในแถวเดียวกัน |
 
 ยอดที่ไม่มีแหล่งที่สอง **ห้าม auto-import** (`ReasonCode.AMOUNT_UNCONFIRMED`) — เป็น invariant
 ของโปรเจกต์ ไม่ใช่ setting ที่ปิดได้
+
+> **Label-above**: make by KBank และ K PLUS พิมพ์ `จำนวน` บนบรรทัดหนึ่ง แล้วค่าอยู่บรรทัดถัดไป
+> `AmountParser` จึงถือว่า label ที่อยู่ **บรรทัดบน** (และเป็น label ล้วน ไม่มีตัวเลขของตัวเอง)
+> เป็น label ของค่าที่อยู่ใต้มันด้วย — ถ้าไม่รองรับ ทุกสลิปของธนาคารกลุ่มนี้จะกลายเป็น DRAFT ตลอด
+> และ confidence ของยอดจะถูกคำนวณเป็นระดับ: `label+currency+decimals 0.92` → `label+อย่างใดอย่างหนึ่ง 0.85`
+> → `label เดี่ยว 0.80` → `currency+decimals 0.72` → `อื่น ๆ 0.60` (gate ต้องการ ≥ 0.80)
 
 ## 4. Doc types
 
@@ -77,7 +83,7 @@ enum class FieldSource { QR, THAI_OCR, MASKED_ANCHOR, PROFILE_RULE, RECEIPT_TOTA
 
 | กลุ่ม | ตัวอย่าง |
 |---|---|
-| ยอดเงิน | `AMOUNT_MISSING`, `AMOUNT_UNCONFIRMED`, `AMOUNT_LOW_CONFIDENCE`, `AMOUNT_CONFIRMED_TWICE`, `RECEIPT_TOTALS_MISMATCH` |
+| ยอดเงิน | `AMOUNT_MISSING`, `AMOUNT_UNCONFIRMED`, `AMOUNT_LOW_CONFIDENCE`, `AMOUNT_CONFIRMED`, `RECEIPT_TOTALS_MISMATCH` |
 | วันที่ | `DATE_MISSING`, `DATE_IN_FUTURE`, `DATE_FROM_QR`, `DATE_FROM_TEXT` |
 | คู่สัญญา | `PAYEE_MISSING`, `PAYEE_LOW_CONFIDENCE`, `SELF_TRANSFER_SUSPECTED` |
 | QR | `QR_PRESENT`, `QR_MISSING`, `QR_CRC_INVALID`, `QR_PROMPTPAY_REJECTED`, `QR_UNRECOGNISED` |
@@ -111,3 +117,24 @@ enum class FieldSource { QR, THAI_OCR, MASKED_ANCHOR, PROFILE_RULE, RECEIPT_TOTA
 - ไม่เดาหมวดหมู่/บัญชี (นั่นเป็น module ถัดไป)
 - ไม่เรียก cloud ใด ๆ (offline 100%, ไม่มี `INTERNET` ใน manifest)
 - ไม่แตะ `ownerNames` จากที่ไหน: ผู้เรียกส่งเข้ามา (`OcrRepository` ส่ง `emptyList()` ในตอนนี้)
+
+## 9. รูปแบบสลิปที่ทดสอบไว้แล้ว
+
+`SlipPipelineTest` ล็อกเลย์เอาต์จริงของ **make by KBank** ไว้ (ข้อมูลสังเคราะห์):
+
+```text
+ชำระเงินสำเร็จ          ← marker ทิศทางเงินออก
+08 ธ.ค. 2569 00:49     ← วันที่ไทย + พ.ศ. + เวลา
+วีโรจน์ เ               ← ผู้โอน (บรรทัดเหนือ masked account)
+XXX-X-X2914-X           ← anchor
+2C2P (THAILAND) CO.LTD. ← ผู้รับ
+XXX-X-XXXXXX3561-X
+จำนวน                   ← label อยู่บรรทัดบน
+587.27 บาท
+ค่าธรรมเนียม
+0.00 บาท
+เลขที่รายการ: …
+```
+
+ผลที่ต้องได้: `SLIP` · `SPENDING` · `58727` satang · `2026-12-08` · `AUTO_OK` · `unsafe=false`
+และถ้าเอา `จำนวน` ออก → ต้องกลายเป็น `DRAFT` + `AMOUNT_UNCONFIRMED` (ยังอ่านยอดได้ แต่ไม่เชื่อ)
