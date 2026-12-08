@@ -388,11 +388,22 @@ class OcrRepository(
 
     // ---------------------------------------------------------------- detection helpers
 
+    /**
+     * The detector's answer, in **source** coordinates.
+     *
+     * Deliberately separate from [com.aksonocr.scan.data.detection.DetectionResult]: this one has the
+     * boxes mapped back out of the ROI crop. When a new diagnostic field is added to the detector
+     * result, it must be carried here too — forgetting that is a compile error at the `PageArtifact`
+     * call site, not a silent zero.
+     */
     private class DetectionRun(
         val boxes: List<LineBox>,
         val failure: String?,
         val onnxBoxes: Int = 0,
         val mlkitBoxes: Int = 0,
+        /** The tensor size the DB detector fed the model (0 when it did not run). */
+        val inputWidth: Int = 0,
+        val inputHeight: Int = 0,
     )
 
     /**
@@ -419,6 +430,10 @@ class OcrRepository(
                 failure = result.failure,
                 onnxBoxes = result.onnxBoxes,
                 mlkitBoxes = result.mlkitBoxes,
+                // Passed through unchanged: the tensor size is a property of the model input, not
+                // of the source-coordinate mapping.
+                inputWidth = result.inputWidth,
+                inputHeight = result.inputHeight,
             )
         } finally {
             val remaining = activeDetections.decrementAndGet()
