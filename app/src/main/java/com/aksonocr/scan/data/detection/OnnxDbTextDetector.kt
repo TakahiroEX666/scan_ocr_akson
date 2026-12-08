@@ -115,7 +115,7 @@ class OnnxDbTextDetector(
                     val shape = output.getInfo().shape
                     @Suppress("UNCHECKED_CAST")
                     val map = flatten4d(output.value as? Array<Array<Array<FloatArray>>>)
-                        ?: flatten2d(output.value as? Array<Array<FloatArray>>, shape)
+                        ?: flatten2d(output.value as? Array<FloatArray>, shape)
                         ?: return@use DetectionResult(
                             emptyList(),
                             "output shape ที่ไม่รองรับ: ${shape.contentToString()}",
@@ -234,9 +234,13 @@ class OnnxDbTextDetector(
         return Triple(flat, width, height)
     }
 
-    /** `[H,W]` (already squeezed) — some exports drop the batch and channel dims. */
+    /**
+     * `[H,W]` (already squeezed) — some exports drop the batch and channel dims.
+     *
+     * A 2-D float tensor comes back as `float[][]`, i.e. `Array<FloatArray>`, not one level deeper.
+     */
     private fun flatten2d(
-        value: Array<Array<FloatArray>>?,
+        value: Array<FloatArray>?,
         shape: LongArray,
     ): Triple<FloatArray, Int, Int>? {
         if (value == null || shape.size != 2) return null
