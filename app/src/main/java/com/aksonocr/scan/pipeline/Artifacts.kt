@@ -89,10 +89,16 @@ data class PageArtifact(
     val text: String
         get() = lines.map { it.text }.filter { it.isNotBlank() }.joinToString("\n")
 
-    /** Normalized text of every line, skipping blanks. */
+    /** Normalized text of every non-blank line, with the confidence of the line it came from. */
+    val normalizedEntries: List<Pair<String, Float>>
+        get() = lines.mapNotNull { line ->
+            val text = if (line.normalized.isEmpty()) ThaiText.normalize(line.text) else line.normalized
+            if (text.isBlank()) null else text to line.confidence
+        }
+
+    /** Normalized text of every line, skipping blanks (aligned with [normalizedEntries]). */
     val normalizedLines: List<String>
-        get() = lines.map { if (it.normalized.isEmpty()) ThaiText.normalize(it.text) else it.normalized }
-            .filter { it.isNotBlank() }
+        get() = normalizedEntries.map { it.first }
 
     /** Mean character confidence of the page, 0 when nothing was read. */
     val meanConfidence: Float

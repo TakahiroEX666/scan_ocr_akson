@@ -35,6 +35,8 @@ enum class FieldSource {
     MASKED_ANCHOR,
     PROFILE_RULE,
     RECEIPT_TOTAL,
+    /** The image file's own date, used only when the slip's date cannot be read at all. */
+    FILE_DATE,
     USER,
 }
 
@@ -53,11 +55,18 @@ enum class ReasonCode {
     AMOUNT_LABELED,
     /** The amount has a second source: a label plus a currency or decimals, or it is printed twice. */
     AMOUNT_CONFIRMED,
+    /**
+     * No second reading, but the number sits in the slip's amount slot: a line with a currency
+     * and decimals, placed directly under the receiving account or directly above the fee
+     * label, read with high confidence and uncontested by any other amount.
+     */
+    AMOUNT_STRUCTURAL,
     AMOUNT_UNCONFIRMED,
     AMOUNT_MISSING,
     AMOUNT_LOW_CONFIDENCE,
     DATE_FROM_QR,
     DATE_FROM_TEXT,
+    DATE_FROM_FILE,
     DATE_MISSING,
     DATE_IN_FUTURE,
     PAYEE_FROM_QR,
@@ -138,6 +147,12 @@ data class RecordDraft(
      * [SafetyGate] never auto-imports without this.
      */
     val amountConfirmed: Boolean = false,
+    /**
+     * True when the amount sits in the slip's amount slot with a currency and decimals, read
+     * confidently. It is weaker than [amountConfirmed] but strong enough to import without
+     * asking — [SafetyGate] still refuses when the line is shaky or another number competes.
+     */
+    val amountStructurallyAnchored: Boolean = false,
     val dateIso: TextField = TextField.EMPTY,
     val timeText: TextField = TextField.EMPTY,
     val payee: TextField = TextField.EMPTY,

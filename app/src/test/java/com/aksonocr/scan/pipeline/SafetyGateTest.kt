@@ -59,6 +59,33 @@ class SafetyGateTest {
     }
 
     @Test
+    fun `a structurally anchored amount needs no second reading`() {
+        val decided = SafetyGate.decide(
+            draft(confirmed = false).copy(amountStructurallyAnchored = true),
+            page(),
+            validQr(),
+            TODAY,
+        )
+        assertEquals(Decision.AUTO_OK, decided.decision)
+        assertTrue(decided.reasons.contains(ReasonCode.AMOUNT_STRUCTURAL))
+        assertFalse(decided.reasons.contains(ReasonCode.AMOUNT_UNCONFIRMED))
+    }
+
+    @Test
+    fun `a fallback date always keeps the record as a draft`() {
+        val decided = SafetyGate.decide(
+            draft().copy(
+                dateIso = TextField("2026-01-14", Provenance(FieldSource.FILE_DATE, 0.35f, -1)),
+            ),
+            page(),
+            validQr(),
+            TODAY,
+        )
+        assertEquals(Decision.DRAFT, decided.decision)
+        assertTrue(decided.reasons.contains(ReasonCode.DATE_FROM_FILE))
+    }
+
+    @Test
     fun `an unconfirmed amount is never auto imported`() {
         val decided = SafetyGate.decide(draft(confirmed = false), page(), validQr(), TODAY)
         assertEquals(Decision.DRAFT, decided.decision)

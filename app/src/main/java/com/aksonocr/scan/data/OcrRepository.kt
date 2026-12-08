@@ -109,6 +109,8 @@ class OcrRepository(
         useRoi: Boolean = false,
         viewAspect: Float = 0f,
         readQr: Boolean = true,
+        /** Date to fall back on when the slip's own date cannot be read (the file's date). */
+        fallbackDateIso: String? = null,
     ): OcrResult = withContext(Dispatchers.Default + CoroutineName("ocr-pipeline")) {
         releaseDeferredRecycle()
 
@@ -290,6 +292,9 @@ class OcrRepository(
                     todayIso = todayIso(),
                     ownerNames = emptyList(),
                     createdAtEpochMs = System.currentTimeMillis(),
+                    // A slip's date we could not read still needs something in the record; the
+                    // pipeline marks it FILE_DATE so the gate keeps it as a draft.
+                    fallbackDateIso = fallbackDateIso ?: todayIso(),
                 )
             }.onFailure { errors += StageError("finance", it.message ?: "unknown") }.getOrNull()
         } else {

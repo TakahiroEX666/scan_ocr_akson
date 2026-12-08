@@ -49,6 +49,11 @@ object SafetyGate {
             }
             if (draft.amountConfirmed) {
                 reasons += ReasonCode.AMOUNT_CONFIRMED
+            } else if (draft.amountStructurallyAnchored) {
+                // Not a second reading of the same digits, but the number is where the amount
+                // belongs (under the receiving account / above the fee) with a currency and
+                // decimals, read with high confidence, and no other amount competes.
+                reasons += ReasonCode.AMOUNT_STRUCTURAL
             } else {
                 reasons += ReasonCode.AMOUNT_UNCONFIRMED
                 blockers += ReasonCode.AMOUNT_UNCONFIRMED
@@ -88,10 +93,16 @@ object SafetyGate {
                 reasons += ReasonCode.DATE_IN_FUTURE
                 blockers += ReasonCode.DATE_IN_FUTURE
             }
-            reasons += if (draft.dateIso.provenance?.source == FieldSource.QR) {
-                ReasonCode.DATE_FROM_QR
-            } else {
-                ReasonCode.DATE_FROM_TEXT
+            when (draft.dateIso.provenance?.source) {
+                FieldSource.QR -> reasons += ReasonCode.DATE_FROM_QR
+                FieldSource.FILE_DATE -> {
+                    // A fallback date is never trusted: the file date is when the image was
+                    // saved, not when the money moved.
+                    reasons += ReasonCode.DATE_FROM_FILE
+                    blockers += ReasonCode.DATE_FROM_FILE
+                }
+
+                else -> reasons += ReasonCode.DATE_FROM_TEXT
             }
         }
 

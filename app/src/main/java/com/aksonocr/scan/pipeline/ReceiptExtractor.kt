@@ -29,6 +29,7 @@ object ReceiptExtractor {
         todayIso: String,
         ownerNames: List<String>,
         index: Int = 0,
+        fallbackDateIso: String? = null,
     ): RecordDraft {
         val lines = page.normalizedLines
         val candidates = AmountParser.candidates(lines)
@@ -53,6 +54,13 @@ object ReceiptExtractor {
         }
 
         val date = DateExtractor.firstTransactional(lines, todayIso)
+        val dateField = when {
+            date != null -> TextField(date.iso, Provenance(FieldSource.THAI_OCR, 0.9f, date.lineIndex))
+            !fallbackDateIso.isNullOrBlank() ->
+                TextField(fallbackDateIso, Provenance(FieldSource.FILE_DATE, 0.35f, -1))
+
+            else -> TextField.EMPTY
+        }
         val parties = PartyExtractor.extract(lines)
         val merchant = parties.merchantName.takeUnless { it.isEmpty }
             ?: parties.receiver.takeUnless { it.isEmpty }
@@ -70,9 +78,7 @@ object ReceiptExtractor {
             kind = if (kind.kind == RecordKind.UNKNOWN) RecordKind.SPENDING else kind.kind,
             amount = amount,
             amountConfirmed = totalsAgree,
-            dateIso = date?.let {
-                TextField(it.iso, Provenance(FieldSource.THAI_OCR, 0.9f, it.lineIndex))
-            } ?: TextField.EMPTY,
+            dateIso = dateField,
             timeText = date?.timeText?.let {
                 TextField(it, Provenance(FieldSource.THAI_OCR, 0.8f, date.lineIndex))
             } ?: TextField.EMPTY,

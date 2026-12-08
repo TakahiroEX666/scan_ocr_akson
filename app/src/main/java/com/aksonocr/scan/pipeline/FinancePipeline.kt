@@ -26,6 +26,8 @@ object FinancePipeline {
         ownerNames: List<String> = emptyList(),
         inputHash: String = "",
         createdAtEpochMs: Long = 0L,
+        /** A date to fall back on when the slip's own date cannot be read at all. */
+        fallbackDateIso: String? = null,
     ): RunRecord {
         val normalized = page.withNormalizedLines()
         val qrParse = SlipQr.parse(normalized.qrRaw)
@@ -49,22 +51,38 @@ object FinancePipeline {
 
         val decided = when (classification.docType) {
             DocType.SLIP -> {
+                val entries = normalized.normalizedEntries
                 val draft = RecordExtractor.slipRecord(
                     page = normalized,
                     profile = classification.profile,
                     qr = qr,
                     todayIso = todayIso,
                     ownerNames = ownerNames,
+                    lines = entries.map { it.first },
+                    lineConfidences = entries.map { it.second },
+                    fallbackDateIso = fallbackDateIso,
                 )
                 listOf(SafetyGate.decide(draft, normalized, qrParse, todayIso))
             }
 
             DocType.RECEIPT -> {
-                val draft = ReceiptExtractor.record(normalized, todayIso, ownerNames)
+                val draft = ReceiptExtractor.record(
+                    page = normalized,
+                    todayIso = todayIso,
+                    ownerNames = ownerNames,
+                    fallbackDateIso = fallbackDateIso,
+                )
                 listOf(SafetyGate.decide(draft, normalized, qrParse, todayIso, isReceipt = true))
             }
 
-            DocType.STATEMENT -> statementRecords(normalized, qrParse, qr, todayIso, ownerNames)
+            DocType.STATEMENT -> statementRecords(
+                normalized,
+                qrParse,
+                qr,
+                todayIso,
+                ownerNames,
+                fallbackDateIso,
+            )
 
             DocType.ID_CARD -> emptyList()
 
@@ -75,12 +93,16 @@ object FinancePipeline {
                 if (amounts.isEmpty()) {
                     listOf(SafetyGate.reject(normalized, classification.reasons))
                 } else {
+                    val entries = normalized.normalizedEntries
                     val draft = RecordExtractor.slipRecord(
                         page = normalized,
                         profile = classification.profile,
                         qr = qr,
                         todayIso = todayIso,
                         ownerNames = ownerNames,
+                        lines = entries.map { it.first },
+                        lineConfidences = entries.map { it.second },
+                        fallbackDateIso = fallbackDateIso,
                     )
                     val decidedRecord = SafetyGate.decide(draft, normalized, qrParse, todayIso)
                     listOf(
@@ -98,11 +120,11 @@ object FinancePipeline {
 
         val notes = buildList {
             addAll(buildNotes(normalized, classification))
-            // Why a date is missing matters more than that it is missing: show the lines that
-            // look like one so the lab log (and the next parser fix) has something to go on.
-            if (decided.none { !it.record.dateIso.isEmpty }) {
-                addAll(dateHints(normalized))
-            }
+            // Why a date is missing (or guessed) matters more than the fact itself: show the lines
+            // that look like one so the lab log has something to go on.
+            val needsDateHelp = decided.none { !it.record.dateIso.isEmpty } ||
+                decided.any { it.record.dateIso.provenance?.source == FieldSource.FILE_DATE }
+            if (needsDateHelp) addAll(dateHints(normalized))
         }
 
         return RunRecord(
@@ -130,15 +152,20 @@ object FinancePipeline {
         qr: SlipQrPayload?,
         todayIso: String,
         ownerNames: List<String>,
+        fallbackDateIso: String?,
     ): List<DecidedRecord> {
         val rows = RowSegmenter.transactionRows(page).take(MAX_RECORDS)
         if (rows.isEmpty()) {
+            val entries = page.normalizedEntries
             val draft = RecordExtractor.slipRecord(
                 page = page,
                 profile = SlipProfiles.match(page.normalizedLines, qr),
                 qr = qr,
                 todayIso = todayIso,
                 ownerNames = ownerNames,
+                lines = entries.map { it.first },
+                lineConfidences = entries.map { it.second },
+                fallbackDateIso = fallbackDateIso,
             )
             return listOf(SafetyGate.decide(draft, page, qrParse, todayIso))
         }
@@ -151,6 +178,7 @@ object FinancePipeline {
                 ownerNames = ownerNames,
                 lines = row.texts,
                 index = index,
+                fallbackDateIso = fallbackDateIso,
             )
             SafetyGate.decide(draft, page, qrParse, todayIso)
         }

@@ -6,8 +6,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * End-to-end test of the finance pipeline on the **layout of a real make by KBank slip**
- * (the person, the shop and the reference here are synthetic):
+ * End-to-end tests on the **layout of a real make by KBank slip** (the person, the shop and the
+ * reference here are synthetic):
  *
  * ```text
  * ชำระเงินสำเร็จ                        make by KBank
@@ -18,7 +18,7 @@ import org.junit.Test
  * 2C2P (THAILAND) CO.LTD.
  * XXX-X-XXXXXX3561-X
  *
- * จำนวน
+ * จำนวน            ← ML Kit often drops this small grey label completely
  * 587.27 บาท
  * ค่าธรรมเนียม
  * 0.00 บาท
@@ -26,9 +26,11 @@ import org.junit.Test
  * เลขที่รายการ: 0463425o9dpr0oclPqgR
  * ```
  *
- * Two things in that layout used to break the parser and are pinned here:
- * * the amount label (`จำนวน`) sits on the line **above** its value;
- * * the date is a Thai month abbreviation with a Buddhist-era year (`ธ.ค. 2569`).
+ * Three things from the real device run are pinned here:
+ * 1. the amount label sits on the line **above** its value;
+ * 2. the label line may be missing entirely, so the amount slot (under the account / above the
+ *    fee) has to carry the decision;
+ * 3. a misread date digit must never become a trusted date.
  */
 class SlipPipelineTest {
 
@@ -38,57 +40,65 @@ class SlipPipelineTest {
 
         const val TODAY = "2026-12-08"
 
-        const val AMOUNT_LABEL_LINE = "จำนวน"
+        /** The amount line is read confidently on a real slip (0.95–0.99 in the lab runs). */
+        const val AMOUNT_CONFIDENCE = 0.98f
     }
 
-    private fun line(text: String, top: Int, bottom: Int = top + 36): LineArtifact = LineArtifact(
+    private fun line(
+        text: String,
+        top: Int,
+        confidence: Float = 0.92f,
+        bottom: Int = top + 36,
+    ): LineArtifact = LineArtifact(
         text = text,
         box = BoxArtifact(40, top, 900, bottom),
-        confidence = 0.92f,
-        geometricConfidence = 0.9f,
+        confidence = confidence,
+        geometricConfidence = confidence,
         normalized = ThaiText.normalize(text),
     )
 
-    private fun makeSlip(): PageArtifact = PageArtifact(
-        lines = listOf(
-            line("ชำระเงินสำเร็จ", 40),
-            line("08 ธ.ค. 2569 00:49", 100),
-            line("วีโรจน์ เ", 220),
-            line("XXX-X-X2914-X", 270),
-            line("2C2P (THAILAND) CO.LTD.", 430),
-            line("XXX-X-XXXXXX3561-X", 480),
-            line(AMOUNT_LABEL_LINE, 590),
-            line("587.27 บาท", 640),
-            line("ค่าธรรมเนียม", 700),
-            line("0.00 บาท", 750),
-            line("เลขที่รายการ: 0463425o9dpr0oclPqgR", 820),
-        ),
-        imageWidth = 1000,
-        imageHeight = 1000,
-        qrRaw = BOT_QR,
-        versions = EngineVersions(recognizer = "test/1", detector = "test"),
-    )
+    /** The full slip, exactly as the device read it (including the missing `จำนวน`). */
+    private fun makeSlip(withAmountLabel: Boolean = false, withFee: Boolean = true): PageArtifact {
+        val lines = ArrayList<LineArtifact>()
+        lines += line("ชำระเงินสำเร็จ", 40)
+        lines += line("08 ธ.ค. 2569 00:49", 100)
+        lines += line("วีโรจน์ เ", 220)
+        lines += line("XXX-X-X2914-X", 270)
+        lines += line("2C2P (THAILAND) CO.LTD.", 430)
+        lines += line("XXX-X-XXXXXX3561-X", 480)
+        if (withAmountLabel) lines += line("จำนวน", 590)
+        lines += line("587.27 บาท", 640, confidence = AMOUNT_CONFIDENCE)
+        if (withFee) {
+            lines += line("ค่าธรรมเนียม", 700)
+            lines += line("0.00 บาท", 750)
+        }
+        lines += line("เลขที่รายการ: 0463425o9dpr0oclPqgR", 820)
+        return PageArtifact(
+            lines = lines,
+            imageWidth = 1000,
+            imageHeight = 1000,
+            qrRaw = BOT_QR,
+            versions = EngineVersions(recognizer = "test/1", detector = "test"),
+        )
+    }
 
     @Test
-    fun `the make slip becomes one auto ok spending record`() {
-        val run = FinancePipeline.analyze(makeSlip(), todayIso = TODAY)
+    fun `the labelled slip becomes one auto ok spending record`() {
+        val run = FinancePipeline.analyze(makeSlip(withAmountLabel = true), todayIso = TODAY)
 
         assertEquals(DocType.SLIP, run.docType)
         assertEquals(1, run.records.size)
 
         val decided = run.records.first()
         assertEquals(Decision.AUTO_OK, decided.decision)
-        assertFalse(decided.reasons.contains(ReasonCode.NEEDS_REVIEW))
-        assertFalse(decided.reasons.contains(ReasonCode.AMOUNT_UNCONFIRMED))
         assertTrue(decided.reasons.contains(ReasonCode.AMOUNT_CONFIRMED))
+        assertFalse(decided.reasons.contains(ReasonCode.NEEDS_REVIEW))
 
         val record = decided.record
         assertEquals(RecordKind.SPENDING, record.kind)
         assertEquals(58727L, record.amount.satang)
-        // The label is on the line above, so it still counts as a labelled amount.
         assertEquals(FieldSource.PROFILE_RULE, record.amount.provenance?.source)
         assertTrue((record.amount.provenance?.confidence ?: 0f) >= 0.9f)
-
         assertEquals("2026-12-08", record.dateIso.value)
         assertEquals("00:49", record.timeText.value)
         assertEquals("2C2P (THAILAND) CO.LTD.", record.payee.value)
@@ -99,30 +109,74 @@ class SlipPipelineTest {
     }
 
     @Test
-    fun `without the amount label the same slip is a draft, never unsafe`() {
-        // The amount is still read (587.27) but nothing confirms it any more.
-        val page = makeSlip().copy(
-            qrRaw = null,
-            lines = makeSlip().lines.filter { it.text != AMOUNT_LABEL_LINE },
+    fun `the amount slot is enough when ML Kit drops the label`() {
+        // What the device actually produced: no `จำนวน` line at all.
+        val run = FinancePipeline.analyze(makeSlip(withAmountLabel = false), todayIso = TODAY)
+
+        val decided = run.records.first()
+        assertEquals(Decision.AUTO_OK, decided.decision)
+        // The evidence is positional, and it says so instead of pretending to be a label.
+        assertTrue(decided.reasons.contains(ReasonCode.AMOUNT_STRUCTURAL))
+        assertFalse(decided.reasons.contains(ReasonCode.AMOUNT_UNCONFIRMED))
+        assertEquals(58727L, decided.record.amount.satang)
+        assertFalse(run.unsafeAutoOk)
+    }
+
+    @Test
+    fun `without a label and without the amount slot the slip is a draft`() {
+        // Nothing positional and nothing labelled: only a number with decimals.
+        val page = PageArtifact(
+            lines = listOf(
+                line("ชำระเงินสำเร็จ", 40),
+                line("587.27 บาท", 100, confidence = AMOUNT_CONFIDENCE),
+            ),
+            imageWidth = 1000,
+            imageHeight = 1000,
         )
         val run = FinancePipeline.analyze(page, todayIso = TODAY)
 
         val decided = run.records.first()
         assertEquals(Decision.DRAFT, decided.decision)
         assertTrue(decided.reasons.contains(ReasonCode.AMOUNT_UNCONFIRMED))
-        assertTrue(decided.reasons.contains(ReasonCode.NEEDS_REVIEW))
+        // The number is still read; it is simply not trusted enough to import on its own.
         assertEquals(58727L, decided.record.amount.satang)
         assertFalse(run.unsafeAutoOk)
     }
 
     @Test
     fun `a date after today still blocks the auto import`() {
-        val page = makeSlip()
-        // Read the same slip on a day before its own date: a misread digit looks exactly like this.
-        val run = FinancePipeline.analyze(page, todayIso = "2026-12-01")
+        val run = FinancePipeline.analyze(makeSlip(withAmountLabel = true), todayIso = "2026-12-01")
 
         val decided = run.records.first()
         assertEquals(Decision.DRAFT, decided.decision)
         assertTrue(decided.reasons.contains(ReasonCode.DATE_IN_FUTURE))
+    }
+
+    @Test
+    fun `an unreadable date falls back to the file date as a draft`() {
+        // The device read `98 ธ.ค. 2569`: the day is a misread, so no date can be trusted.
+        val page = makeSlip(withAmountLabel = true).copy(
+            lines = makeSlip(withAmountLabel = true).lines.map { line ->
+                if (line.text.startsWith("08 ")) {
+                    line.copy(
+                        text = "98 ธ.ค. 2569 00:49",
+                        normalized = ThaiText.normalize("98 ธ.ค. 2569 00:49"),
+                    )
+                } else {
+                    line
+                }
+            },
+        )
+        val run = FinancePipeline.analyze(
+            page,
+            todayIso = TODAY,
+            fallbackDateIso = "2026-12-08",
+        )
+
+        val decided = run.records.first()
+        assertEquals(Decision.DRAFT, decided.decision)
+        assertTrue(decided.reasons.contains(ReasonCode.DATE_FROM_FILE))
+        assertEquals(FieldSource.FILE_DATE, decided.record.dateIso.provenance?.source)
+        assertEquals("2026-12-08", decided.record.dateIso.value)
     }
 }

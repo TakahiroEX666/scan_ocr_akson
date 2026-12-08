@@ -52,20 +52,23 @@ enum class FieldSource { QR, THAI_OCR, MASKED_ANCHOR, PROFILE_RULE, RECEIPT_TOTA
 
 ## 3. Second source ของยอดเงิน
 
-| เอกสาร | แหล่งยืนยันที่สอง |
-|---|---|
-| สลิปโอนเงิน | ยอดมี label กำกับ (บรรทัดเดียวกัน **หรือบรรทัดบน**) + สกุลเงิน/ทศนิยม, หรือยอดพิมพ์ซ้ำสองบรรทัด |
-| ใบเสร็จ | `subtotal + VAT − discount = total` |
-| ภาพหน้าจอ | แต่ละแถวมีทั้งวันที่และยอดในแถวเดียวกัน |
+| หลักฐาน | ความหมาย | auto-import ได้หรือไม่ |
+|---|---|---|
+| **label + สกุลเงิน/ทศนิยม** หรือ **ยอดพิมพ์ซ้ำ** | มีแหล่งยืนยันที่สอง (`AMOUNT_CONFIRMED`) | ได้ (ถ้าเงื่อนไขอื่นครบ) |
+| **amount slot** — บรรทัดเงินที่มี `บาท` + ทศนิยม วางอยู่ **ใต้บรรทัดบัญชีที่ปิด** หรือ **เหนือ label ค่าธรรมเนียม** + อ่านมั่นใจ ≥ 0.95 + ไม่มียอดอื่นแข่ง (`AMOUNT_STRUCTURAL`) | ไม่ใช่การอ่านซ้ำ แต่เป็น *ตำแหน่งที่ยอดต้องอยู่* | ได้ (ถ้าเงื่อนไขอื่นครบ) |
+| ตัวเลขลอย ๆ ที่มีแต่ทศนิยม | ไม่มีหลักฐานพอ (`AMOUNT_UNCONFIRMED`) | ไม่ได้ |
 
-ยอดที่ไม่มีแหล่งที่สอง **ห้าม auto-import** (`ReasonCode.AMOUNT_UNCONFIRMED`) — เป็น invariant
+> **ทำไมต้องมี `AMOUNT_STRUCTURAL`**: ML Kit ตกบรรทัด `จำนวน` (ตัวเล็ก สีเทา) เป็นประจำ —
+> lab รันจริง 3 ใบไม่พบ label เลยสักใบ ถ้า gate ยอมรับเฉพาะ label ยอดจะค้างเป็น DRAFT ตลอดไป
+> แต่ถ้ายอมรับตัวเลขลอย ๆ ก็เสี่ยงหยิบค่าธรรมเนียม/ยอดคงเหลือ → จึงใช้ “ตำแหน่ง” เป็นหลักฐานที่สอง
+> และยังคงปฏิเสธเมื่อบรรทัดนั้นอ่านไม่มั่นใจ หรือมียอดอื่นแข่งด้วย
+
+วันที่: ถ้าอ่านวันที่ไม่ได้เลย จะใช้ **วันที่ของไฟล์** เป็น fallback (`FieldSource.FILE_DATE`,
+confidence 0.35) เพื่อให้ผู้ใช้มีอะไรให้แก้ — และมัน **บล็อก auto-import เสมอ** (`DATE_FROM_FILE`)
+เพราะวันที่ไฟล์คือวันที่บันทึกภาพ ไม่ใช่วันที่เงินเคลื่อน
+
+ยอดที่ไม่มีหลักฐานใด ๆ **ห้าม auto-import** (`ReasonCode.AMOUNT_UNCONFIRMED`) — เป็น invariant
 ของโปรเจกต์ ไม่ใช่ setting ที่ปิดได้
-
-> **Label-above**: make by KBank และ K PLUS พิมพ์ `จำนวน` บนบรรทัดหนึ่ง แล้วค่าอยู่บรรทัดถัดไป
-> `AmountParser` จึงถือว่า label ที่อยู่ **บรรทัดบน** (และเป็น label ล้วน ไม่มีตัวเลขของตัวเอง)
-> เป็น label ของค่าที่อยู่ใต้มันด้วย — ถ้าไม่รองรับ ทุกสลิปของธนาคารกลุ่มนี้จะกลายเป็น DRAFT ตลอด
-> และ confidence ของยอดจะถูกคำนวณเป็นระดับ: `label+currency+decimals 0.92` → `label+อย่างใดอย่างหนึ่ง 0.85`
-> → `label เดี่ยว 0.80` → `currency+decimals 0.72` → `อื่น ๆ 0.60` (gate ต้องการ ≥ 0.80)
 
 ## 4. Doc types
 
@@ -83,8 +86,8 @@ enum class FieldSource { QR, THAI_OCR, MASKED_ANCHOR, PROFILE_RULE, RECEIPT_TOTA
 
 | กลุ่ม | ตัวอย่าง |
 |---|---|
-| ยอดเงิน | `AMOUNT_MISSING`, `AMOUNT_UNCONFIRMED`, `AMOUNT_LOW_CONFIDENCE`, `AMOUNT_CONFIRMED`, `RECEIPT_TOTALS_MISMATCH` |
-| วันที่ | `DATE_MISSING`, `DATE_IN_FUTURE`, `DATE_FROM_QR`, `DATE_FROM_TEXT` |
+| ยอดเงิน | `AMOUNT_MISSING`, `AMOUNT_UNCONFIRMED`, `AMOUNT_LOW_CONFIDENCE`, `AMOUNT_STRUCTURAL`, `AMOUNT_CONFIRMED`, `RECEIPT_TOTALS_MISMATCH` |
+| วันที่ | `DATE_MISSING`, `DATE_IN_FUTURE`, `DATE_FROM_QR`, `DATE_FROM_TEXT`, `DATE_FROM_FILE` |
 | คู่สัญญา | `PAYEE_MISSING`, `PAYEE_LOW_CONFIDENCE`, `SELF_TRANSFER_SUSPECTED` |
 | QR | `QR_PRESENT`, `QR_MISSING`, `QR_CRC_INVALID`, `QR_PROMPTPAY_REJECTED`, `QR_UNRECOGNISED` |
 | ภาพ | `NO_TEXT`, `DETECTION_FAILED`, `LOW_PAGE_CONFIDENCE` |
@@ -94,11 +97,11 @@ enum class FieldSource { QR, THAI_OCR, MASKED_ANCHOR, PROFILE_RULE, RECEIPT_TOTA
 
 `AUTO_OK` ต้องผ่าน **ทุกข้อ**:
 
-1. มียอด + `amountConfirmed`
+1. มียอด **และ** (`amountConfirmed` หรือ `amountStructurallyAnchored`)
 2. `amount.provenance.confidence >= 0.80`
 3. `page.meanConfidence >= 0.70`
 4. มี payee และ `payee.provenance.confidence >= 0.55`
-5. มีวันที่ และไม่เป็นวันในอนาคต
+5. มีวันที่ **ที่ไม่ใช่** วันที่จากไฟล์ (`FILE_DATE`) และไม่เป็นวันในอนาคต
 6. `kind != UNKNOWN`
 7. ถ้ามี QR ต้อง `crcValid`
 8. ถ้าเป็นใบเสร็จ ยอดต้องกระทบกันได้
@@ -137,4 +140,12 @@ XXX-X-XXXXXX3561-X
 ```
 
 ผลที่ต้องได้: `SLIP` · `SPENDING` · `58727` satang · `2026-12-08` · `AUTO_OK` · `unsafe=false`
-และถ้าเอา `จำนวน` ออก → ต้องกลายเป็น `DRAFT` + `AMOUNT_UNCONFIRMED` (ยังอ่านยอดได้ แต่ไม่เชื่อ)
+
+และทดสอบกรณีที่เกิดขึ้นจริงบนเครื่องแล้ว:
+
+| สถานการณ์ | ผลที่ต้องได้ |
+|---|---|
+| `จำนวน` หายไปทั้งบรรทัด (ML Kit ตก) | ยัง `AUTO_OK` แต่ reason เป็น `AMOUNT_STRUCTURAL` (ไม่ใช่ `AMOUNT_CONFIRMED`) |
+| ไม่มีทั้ง label และไม่มี amount slot | `DRAFT` + `AMOUNT_UNCONFIRMED` (อ่านยอดได้ แต่ไม่เชื่อ) |
+| วันที่ถูกอ่านเป็น `98 ธ.ค. 2569` | `DRAFT` + `DATE_FROM_FILE` (ถ้ามี fallback) หรือ `DATE_MISSING` |
+| วันที่ในสลิปเป็นอนาคต | `DRAFT` + `DATE_IN_FUTURE` |

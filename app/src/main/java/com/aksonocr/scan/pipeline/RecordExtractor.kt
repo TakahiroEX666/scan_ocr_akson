@@ -18,6 +18,9 @@ object RecordExtractor {
 
     private val REF_TOKEN = Regex("[A-Za-z0-9]{8,}")
 
+    /** A misread digit is the risk we cannot remove, so a shaky amount line never anchors. */
+    private const val MIN_ANCHOR_LINE_CONFIDENCE = 0.95f
+
     fun slipRecord(
         page: PageArtifact,
         profile: SlipProfile?,
@@ -25,17 +28,23 @@ object RecordExtractor {
         todayIso: String,
         ownerNames: List<String>,
         lines: List<String> = page.normalizedLines,
+        /** Confidence per entry of [lines]; empty when the caller has no alignment to offer. */
+        lineConfidences: List<Float> = emptyList(),
         index: Int = 0,
+        /** Used only when the slip's own date cannot be read (`FieldSource.FILE_DATE`). */
+        fallbackDateIso: String? = null,
     ): RecordDraft {
         val amounts = AmountParser.candidates(lines)
         val main = AmountParser.pickMain(amounts)
+        val anchored = main != null &&
+            isStructurallyAnchored(page, lines, lineConfidences, main, amounts)
         val amount = when {
             main == null -> MoneyField.EMPTY
             else -> MoneyField(
                 satang = main.satang,
                 provenance = Provenance(
                     source = if (main.hasLabel) FieldSource.PROFILE_RULE else FieldSource.THAI_OCR,
-                    confidence = amountConfidence(main),
+                    confidence = amountConfidence(main, anchored),
                     lineIndex = main.lineIndex,
                 ),
             )
@@ -58,6 +67,13 @@ object RecordExtractor {
             qr != null && !qr.dateIso.isNullOrBlank() -> TextField(
                 value = qr.dateIso,
                 provenance = Provenance(FieldSource.QR, 0.99f, -1),
+            )
+
+            !fallbackDateIso.isNullOrBlank() -> TextField(
+                value = fallbackDateIso,
+                // Low on purpose: the file date says when the image was saved, not when the money
+                // moved. The gate keeps such a record as a draft.
+                provenance = Provenance(FieldSource.FILE_DATE, 0.35f, -1),
             )
 
             else -> TextField.EMPTY
@@ -90,6 +106,7 @@ object RecordExtractor {
             kind = direction.kind,
             amount = amount,
             amountConfirmed = confirmed,
+            amountStructurallyAnchored = anchored,
             fee = findFee(lines),
             dateIso = dateIso,
             timeText = timeText,
@@ -108,15 +125,66 @@ object RecordExtractor {
      * How much to trust an amount, from the evidence around it.
      *
      * A labelled amount with a currency and decimals (`จำนวน` / `587.27 บาท`) is as good as this
-     * pipeline gets; a bare decimal somewhere on the page is not (it may be a fee, a subtotal or
-     * a time). [SafetyGate] refuses to auto-import anything under 0.8.
+     * pipeline gets; a structurally anchored one (see [isStructurallyAnchored]) is next; a bare
+     * decimal somewhere on the page is not (it may be a fee, a subtotal or a time).
+     * [SafetyGate] refuses to auto-import anything under 0.8.
      */
-    private fun amountConfidence(candidate: AmountParser.Candidate): Float = when {
+    private fun amountConfidence(candidate: AmountParser.Candidate, anchored: Boolean): Float = when {
         candidate.hasLabel && candidate.hasCurrency && candidate.hasDecimals -> 0.92f
         candidate.hasLabel && (candidate.hasCurrency || candidate.hasDecimals) -> 0.85f
         candidate.hasLabel -> 0.8f
+        anchored -> 0.85f
         candidate.hasCurrency && candidate.hasDecimals -> 0.72f
         else -> 0.6f
+    }
+
+    /**
+     * True when the number sits where the slip's amount belongs, even with no label at all.
+     *
+     * Bank apps print the amount in a slot: under the receiving account, above the fee label.
+     * ML Kit drops the small grey `จำนวน`, so that position is often the only evidence left.
+     * It counts only when every other signal agrees: currency + decimals, a confidently read
+     * line, and no competing amount.
+     */
+    private fun isStructurallyAnchored(
+        page: PageArtifact,
+        lines: List<String>,
+        lineConfidences: List<Float>,
+        candidate: AmountParser.Candidate,
+        amounts: List<AmountParser.Candidate>,
+    ): Boolean {
+        if (!candidate.hasCurrency || !candidate.hasDecimals) return false
+
+        val lineConfidence = lineConfidences.getOrNull(candidate.lineIndex) ?: page.meanConfidence
+        if (lineConfidence < MIN_ANCHOR_LINE_CONFIDENCE) return false
+
+        // Another number with evidence earlier in the page means the slot is contested
+        // (a balance, a subtotal, a second amount): do not guess.
+        val scored = amounts.filter { it.score > 0 }
+        if (scored.size > 1 && scored.minOf { it.lineIndex } != candidate.lineIndex) return false
+
+        val above = previousNonEmpty(lines, candidate.lineIndex)
+        val below = nextNonEmpty(lines, candidate.lineIndex)
+        val underMask = above != null && looksLikeMask(above)
+        val aboveFee = below != null && ThaiText.containsAnyFolded(below, FEE_LABELS)
+        return underMask || aboveFee
+    }
+
+    private fun previousNonEmpty(lines: List<String>, index: Int): String? =
+        (index - 1 downTo 0).firstNotNullOfOrNull { at ->
+            lines.getOrNull(at)?.takeIf { line -> line.isNotBlank() }
+        }
+
+    private fun nextNonEmpty(lines: List<String>, index: Int): String? =
+        (index + 1 until lines.size).firstNotNullOfOrNull { at ->
+            lines.getOrNull(at)?.takeIf { line -> line.isNotBlank() }
+        }
+
+    /** A masked account line, even when OCR garbles the masks (`X-6ZS[X-X-XXX`). */
+    private fun looksLikeMask(line: String): Boolean {
+        if (PartyExtractor.MASKED_ACCOUNT.containsMatchIn(line)) return true
+        val masks = line.count { it == 'x' || it == 'X' || it == '*' || it == '•' }
+        return masks >= 3 && line.contains('-')
     }
 
     /** A reference/id token: the first 8+ character run with a digit, on or under its label. */

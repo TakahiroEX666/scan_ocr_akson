@@ -103,6 +103,13 @@ class LabRunner(
             .getOrNull()
             ?: return CaseScore(caseId = labCase.id, message = "decode ภาพไม่ได้")
 
+        // A case's own file date stands in for a slip date the pipeline could not read.
+        val fileDate = if (labCase.image.lastModified() > 0L) {
+            SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(labCase.image.lastModified()))
+        } else {
+            null
+        }
+
         val result = try {
             repository.recognize(
                 bitmap = bitmap,
@@ -111,6 +118,7 @@ class LabRunner(
                 useRoi = false,
                 viewAspect = 0f,
                 readQr = true,
+                fallbackDateIso = fileDate,
             )
         } catch (error: Exception) {
             return CaseScore(
