@@ -76,6 +76,8 @@ enum class ReasonCode {
     PAYEE_LOW_CONFIDENCE,
     REF_MISSING,
     DIRECTION_CONFIRMED,
+    /** The slip printed no wording, but the payee is a business: money went out. */
+    DIRECTION_INFERRED,
     DIRECTION_GUESSED,
     SELF_TRANSFER_SUSPECTED,
     MERCHANT_QR,
@@ -155,6 +157,9 @@ data class RecordDraft(
      * asking — [SafetyGate] still refuses when the line is shaky or another number competes.
      */
     val amountStructurallyAnchored: Boolean = false,
+
+    /** True when the direction was inferred from a business payee, not from the slip's wording. */
+    val directionInferred: Boolean = false,
 
     /**
      * Why the extractor believes what it believes, one short line per decision. It is stored with

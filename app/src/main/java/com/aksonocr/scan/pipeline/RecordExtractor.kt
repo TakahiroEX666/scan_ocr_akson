@@ -144,6 +144,7 @@ object RecordExtractor {
             amount = amount,
             amountConfirmed = confirmed,
             amountStructurallyAnchored = anchored,
+            directionInferred = direction.reasons.contains(ReasonCode.DIRECTION_INFERRED),
             fee = findFee(lines),
             dateIso = dateIso,
             timeText = timeText,

@@ -2,6 +2,7 @@ package com.aksonocr.scan.pipeline
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -184,6 +185,105 @@ class SlipPipelineTest {
         assertTrue(diagnostics.any { it.startsWith("senderLine=") })
         // The lab export shows the notes, so the same reasoning travels with the result.
         assertTrue(run.notes.any { it.startsWith("cand=") })
+    }
+
+    @Test
+    fun `a krungthai style slip keeps the bank out of the party fields`() {
+        // The first real KTB slip had no masked account at all, printed `กรุงไทย` where other apps
+        // print the sender, and prefixed the payee with an honorific.
+        val page = PageArtifact(
+            lines = listOf(
+                line("โอนเงินสำเร็จ", 40),
+                line("20 พ.ย. 2569 12:00", 100),
+                line("กรุงไทย", 160),
+                line("ไปยัง", 220),
+                line("นางสาว พรทิพย์ งามอารมย์", 270),
+                line("34.00 บาท", 340, confidence = AMOUNT_CONFIDENCE),
+                line("ค่าธรรมเนียม", 400),
+                line("0.00 บาท", 450),
+            ),
+            imageWidth = 1000,
+            imageHeight = 1000,
+        )
+        val run = FinancePipeline.analyze(page, todayIso = TODAY)
+
+        assertEquals(DocType.SLIP, run.docType)
+        val decided = run.records.first()
+        assertEquals("พรทิพย์ งามอารมย์", decided.record.payee.value)
+        assertNull(decided.record.sender.value)
+        assertEquals(3400L, decided.record.amount.satang)
+        assertEquals("2026-11-20", decided.record.dateIso.value)
+        // No masked account: the amount is anchored by the fee label instead.
+        assertTrue(decided.reasons.contains(ReasonCode.AMOUNT_STRUCTURAL))
+        assertEquals(Decision.AUTO_OK, decided.decision)
+    }
+
+    @Test
+    fun `a bangkok bank slip reads a glued amount and stays a self transfer`() {
+        // Real BBL layout: the amount is glued to `THB`, the two accounts are masked, and the
+        // same person is printed on both sides (BBL -> KBank).
+        val page = PageArtifact(
+            lines = listOf(
+                line("Bangkok Bank", 40),
+                line("รายการสำเร็จ", 80),
+                line("30 พ.ย. 69, 04:04", 120),
+                line("จำนวนเงิน", 200),
+                line("15,640.00THB", 240, confidence = AMOUNT_CONFIDENCE),
+                line("น.ส. ฐิติรัตน์", 300),
+                line("909-0-xxx444", 340),
+                line("ธนาคารกรุงเทพ", 380),
+                line("น.ส. ฐิติรัตน์ ไซยทิศ", 440),
+                line("163-2-xxx077", 480),
+                line("ธนาคารกสิกรไทย", 520),
+                line("ค่าธรรมเนียม 0.00 THB", 600),
+                line("สแกนเพื่อตรวจสอบ", 700),
+            ),
+            imageWidth = 1000,
+            imageHeight = 1200,
+        )
+        val run = FinancePipeline.analyze(page, todayIso = TODAY)
+        val decided = run.records.first()
+
+        assertEquals(DocType.SLIP, run.docType)
+        assertEquals(1564000L, decided.record.amount.satang)
+        assertTrue(decided.reasons.contains(ReasonCode.AMOUNT_CONFIRMED))
+        assertEquals(RecordKind.SELF_TRANSFER, decided.record.kind)
+        assertEquals("2026-11-30", decided.record.dateIso.value)
+        assertEquals("ฐิติรัตน์ ไซยทิศ", decided.record.payee.value)
+        assertEquals(Decision.AUTO_OK, decided.decision)
+    }
+
+    @Test
+    fun `a kbank payment with no wording is spending by its company payee`() {
+        // The title of this KBank slip was a logo, so no wording says which way the money went;
+        // the payee is an MPAY biller, which is enough to know.
+        val page = PageArtifact(
+            lines = listOf(
+                line("K4", 40),
+                line("1 ธ.ค. 69 19:48 น.", 80),
+                line("ธ.กสิกรไทย", 120),
+                line("XXX-X-X4166-x", 160),
+                line("F ADVANCE MPAY CO.,LTD.", 220),
+                line("0+", 260),
+                line("T2633519485029726801", 300),
+                line("061XXX6827", 340),
+                line("500.00 บาท", 400, confidence = AMOUNT_CONFIDENCE),
+                line("ค่าธรรมเนียม:", 440),
+                line("0.00 บาท", 480),
+                line("เลขที่รายการ:", 520),
+                line("016335194859271964", 560),
+            ),
+            imageWidth = 1000,
+            imageHeight = 1200,
+        )
+        val run = FinancePipeline.analyze(page, todayIso = TODAY)
+        val decided = run.records.first()
+
+        assertEquals(RecordKind.SPENDING, decided.record.kind)
+        assertTrue(decided.reasons.contains(ReasonCode.DIRECTION_INFERRED))
+        assertEquals(50000L, decided.record.amount.satang)
+        assertEquals("F ADVANCE MPAY CO.,LTD.", decided.record.payee.value)
+        assertEquals(Decision.AUTO_OK, decided.decision)
     }
 
     @Test

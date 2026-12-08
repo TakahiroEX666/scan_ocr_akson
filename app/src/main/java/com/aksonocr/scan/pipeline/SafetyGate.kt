@@ -110,6 +110,10 @@ object SafetyGate {
         if (draft.kind == RecordKind.UNKNOWN) {
             reasons += ReasonCode.DIRECTION_GUESSED
             blockers += ReasonCode.DIRECTION_GUESSED
+        } else if (draft.directionInferred) {
+            // A business payee with no wording on the slip: the direction is inferred, and the
+            // record says so instead of pretending it was printed.
+            reasons += ReasonCode.DIRECTION_INFERRED
         } else {
             reasons += ReasonCode.DIRECTION_CONFIRMED
         }

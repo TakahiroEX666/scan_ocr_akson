@@ -110,11 +110,18 @@ object AmountParser {
                 val before = masked.getOrNull(match.range.first - 1)
                 val after = masked.getOrNull(match.range.last + 1)
                 if (before != null && (before.isLetterOrDigit() || before == '/' || before == ':')) continue
-                if (after != null && (after.isLetterOrDigit() || after == '.' || after == ':')) continue
+                if (after != null && (after.isLetterOrDigit() || after == '.' || after == ':')) {
+                    // `15,640.00THB`: a currency code glued to the number is not part of a longer
+                    // token, so the match is still the amount.
+                    if (!startsCurrency(masked.substring(match.range.last + 1))) continue
+                }
 
                 val hasDecimals = raw.contains('.') || raw.contains(',')
                 // A long run of digits with no separators is a reference id, not money.
                 if (!hasDecimals && !hasLabel && !hasCurrency && raw.length >= 7) continue
+                // A bare four digit number in the 2400–2600 range is a year (`ธ.ค. 2569`), never
+                // the amount — unless a label or a currency marker says otherwise.
+                if (!hasLabel && !hasCurrency && isLikelyYear(raw)) continue
 
                 out += Candidate(
                     satang = satang,
@@ -135,6 +142,22 @@ object AmountParser {
         if (line.contains('฿')) return true
         if (CURRENCY_WORDS.any { ThaiText.containsFolded(line, it) }) return true
         return CURRENCY_MISREAD.containsMatchIn(line)
+    }
+
+    /** A bare `2569` / `2026` is a year: Buddhist era or Gregorian, not a price. */
+    private fun isLikelyYear(raw: String): Boolean {
+        if (raw.length != 4 || raw.any { !it.isDigit() }) return false
+        val value = raw.toIntOrNull() ?: return false
+        return value in 2400..2600
+    }
+
+    /** True when the text begins with a currency word (`THB`, `บาท`, `unn`, …). */
+    fun startsCurrency(text: String): Boolean {
+        val trimmed = text.trimStart()
+        if (trimmed.isEmpty()) return false
+        if (trimmed.startsWith('฿')) return true
+        if (CURRENCY_WORDS.any { trimmed.startsWith(it, ignoreCase = true) }) return true
+        return CURRENCY_MISREAD.find(trimmed)?.range?.first == 0
     }
 
     /**

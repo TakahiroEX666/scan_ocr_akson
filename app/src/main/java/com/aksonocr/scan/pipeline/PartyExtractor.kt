@@ -35,6 +35,8 @@ object PartyExtractor {
         "ธนาคาร", "bank", "promptpay", "พร้อมเพย์", "kbank", "k plus", "kplus", "scb", "ktb",
         "ttb", "bbl", "krungthai", "krungsri", "gsb", "baac", "dime", "oime", "make",
         "scan for", "scan to verify", "verify slip", "ตรวจสอบสลิป", "สแกนเพื่อตรวจสอบ",
+        // QR captions printed under the code on SCB/KBank slips: they are never the payee.
+        "สแกนคิวอาร์โค้ด", "ตรวจสอบสถานะ", "เพื่อตรวจสอบ", "ผู้รับเงินสามารถสแกน",
         "transfer completed", "payment completed", "โอนเงินสำเร็จ", "ชำระเงินสำเร็จ",
         "top up completed", "เติมเงินสำเร็จ", "slip id", "transaction id", "เลขที่รายการ",
         "amount", "จำนวนเงิน", "fee", "ค่าธรรมเนียม", "thb", "บาท",
@@ -112,6 +114,12 @@ object PartyExtractor {
     /** Short Latin logo tokens (`QKe`) are never names. */
     private const val LOGO_MAX_LENGTH = 4
 
+    /** Leading honorifics, longest first (`นางสาว` before `นาง`). All lowercase. */
+    private val HONORIFICS = listOf(
+        "นางสาว", "นาง", "น.ส.", "น.ส", "นาย", "ด.ช.", "ด.ญ.", "ด.ช", "ด.ญ",
+        "mr.", "mrs.", "ms.", "miss", "mx.",
+    )
+
     /**
      * A short Latin token with no space is the app's logo, not a person: `QKe` (make), `oy`, `K+`.
      * Real names in this pipeline are Thai, or longer / multi-word Latin ones.
@@ -178,7 +186,14 @@ object PartyExtractor {
     fun cleanedName(line: String, lineIndex: Int): TextField? {
         val normalized = ThaiText.normalize(line)
         if (normalized.isEmpty()) return null
+        if (isOnlyHonorifics(normalized)) return null
         if (isLogoNoise(normalized)) return null
+        // `ธ.กสิกรไทย` is how KBank prints its own bank line: check the name after the prefix.
+        if (Banks.isBankName(normalized.removePrefix("ธ.").trim())) return null
+        if (Banks.isBankName(normalized)) return null
+        // A date or a time line is not a name (`1 ธ.ค. 69 19:48 น.`).
+        if (DateExtractor.timeOn(normalized) != null) return null
+        if (DateExtractor.extract(listOf(normalized), todayIso = "").isNotEmpty()) return null
         if (MASKED_ACCOUNT.containsMatchIn(normalized)) return null
         if (PHONE.containsMatchIn(normalized)) return null
         if (ThaiText.hasNoLetters(normalized)) return null
@@ -192,9 +207,41 @@ object PartyExtractor {
         if (ThaiText.digitsOnly(normalized).length >= 8) return null
 
         val confidence = if (ThaiText.hasThai(normalized)) 0.75f else 0.55f
+        val display = stripHonorific(normalized)
+        if (display.count { it.isLetter() } < 2) return null
         return TextField(
-            value = normalized,
+            value = display,
             provenance = Provenance(FieldSource.MASKED_ANCHOR, confidence = confidence, lineIndex = lineIndex),
         )
+    }
+
+    /**
+     * Drops a leading honorific, so a ledger payee reads `พรทิพย์ งามอารมย์` instead of
+     * `นางสาว พรทิพย์ งามอารมย์`. Longest first: `นางสาว` must win over `นาง`.
+     */
+    fun stripHonorific(text: String): String {
+        val trimmed = text.trim()
+        for (honorific in HONORIFICS) {
+            if (!trimmed.lowercase().startsWith(honorific)) continue
+            val rest = trimmed.substring(honorific.length).trimStart(' ', '.', '\t')
+            if (rest.count { it.isLetter() } >= 2) return rest
+        }
+        return trimmed
+    }
+
+    /** True when the line is made of honorifics only (`นางสาว`), which is not a name. */
+    private fun isOnlyHonorifics(text: String): Boolean {
+        var rest = text.trim().lowercase()
+        var changed = true
+        while (changed) {
+            changed = false
+            for (honorific in HONORIFICS) {
+                if (rest.startsWith(honorific)) {
+                    rest = rest.substring(honorific.length).trimStart(' ', '.', '\t')
+                    changed = true
+                }
+            }
+        }
+        return rest.isEmpty()
     }
 }

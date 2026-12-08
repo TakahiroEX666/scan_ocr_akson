@@ -80,6 +80,26 @@ object Banks {
 
     private val codeIndex: Map<String, BankInfo> = ALL.associateBy { it.code }
 
+    /**
+     * Folded Thai names, with and without the `ธนาคาร` prefix (slips print both `กรุงไทย` and
+     * `ธนาคารกรุงไทย`). Matched as a prefix, so `ร้านกรุงเทพการพิมพ์` stays a shop.
+     */
+    private val foldedThaiNames: List<String> = ALL
+        .flatMap { listOf(it.nameTh, it.nameTh.removePrefix("ธนาคาร")) }
+        .map { ThaiText.fold(it) }
+        .filter { it.length >= MIN_NAME_LENGTH }
+        .distinct()
+
+    /**
+     * Folded English names, matched anywhere in the line — they are long and distinctive
+     * (`kasikornbank`, `bangkokbank`). Abbreviations are left out on purpose: `BAY` would reject a
+     * shop called `Bayer`.
+     */
+    private val foldedEnglishNames: List<String> = ALL
+        .map { ThaiText.fold(it.nameEn) }
+        .filter { it.length >= MIN_NAME_LENGTH }
+        .distinct()
+
     /** The bank for a BOT code, or null when the code is unknown (or absent). */
     fun byCode(code: String?): BankInfo? {
         val key = code?.trim().orEmpty()
@@ -100,4 +120,23 @@ object Banks {
         val bank = byCode(code) ?: return null
         return "${bank.code} ${bank.abbr} ${bank.nameTh} / ${bank.nameEn}"
     }
+
+    /** True when the text names a bank (in Thai, English or with the `ธนาคาร` prefix). */
+    fun isBankName(text: String): Boolean {
+        val folded = ThaiText.fold(text)
+        if (folded.length < MIN_NAME_LENGTH) return false
+        if (foldedEnglishNames.any { folded.contains(it) }) return true
+        // Thai names are matched exactly (optionally with a corporate suffix), never as a prefix:
+        // `กรุงเทพการพิมพ์` is a print shop, not Bangkok Bank.
+        return foldedThaiNames.any { name ->
+            folded == name || THAI_CORPORATE_SUFFIXES.any { suffix -> folded.removeSuffix(suffix) == name }
+        }
+    }
+
+    /** Folded corporate suffixes: `กรุงไทย จำกัด` still names Krungthai. */
+    private val THAI_CORPORATE_SUFFIXES: List<String> =
+        listOf("จำกัดมหาชน", "จำกัด", "มหาชน", "บจก", "บมจ").map { ThaiText.fold(it) }
+
+    /** Shorter folded names would match ordinary words (`BBL` is fine, `SC` would not be). */
+    private const val MIN_NAME_LENGTH = 3
 }

@@ -1,0 +1,86 @@
+package com.aksonocr.scan.pipeline
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * Party extraction guards that came out of the first KTB slip:
+ * the bank's own Thai name was taken as the sender, and the payer's honorific stuck to the payee.
+ */
+class PartyExtractorTest {
+
+    @Test
+    fun `a bank name is never a person`() {
+        assertNull(PartyExtractor.cleanedName("กรุงไทย", 0))
+        assertNull(PartyExtractor.cleanedName("ธนาคารกสิกรไทย", 0))
+        assertNull(PartyExtractor.cleanedName("Kasikornbank Public Company", 0))
+    }
+
+    @Test
+    fun `a shop that merely contains bay is still a name`() {
+        // Abbreviations are not used for the bank-name check for exactly this reason.
+        assertEquals("Bayer Co Ltd", PartyExtractor.cleanedName("Bayer Co Ltd", 0)?.value)
+    }
+
+    @Test
+    fun `a shop that starts with a bank word is not a bank line`() {
+        // The Thai rule is equality or a short suffix, not `contains`.
+        assertEquals("กรุงเทพการพิมพ์", PartyExtractor.cleanedName("กรุงเทพการพิมพ์", 0)?.value)
+        assertNull(PartyExtractor.cleanedName("กรุงไทย จำกัด", 0))
+    }
+
+    @Test
+    fun `a qr caption is not a payee`() {
+        // SCB prints this under the code; it used to become the payee.
+        assertNull(PartyExtractor.cleanedName("ผู้รับเงินสามารถสแกนคิวอาร์โค้ดนี้เพื่อ", 9))
+        assertNull(PartyExtractor.cleanedName("ตรวจสอบสถานะการโอนเงิน", 10))
+    }
+
+    @Test
+    fun `a bank line with the short prefix is rejected`() {
+        // KBank prints `ธ.กสิกรไทย` on the line above the account.
+        assertNull(PartyExtractor.cleanedName("ธ.กสิกรไทย", 2))
+    }
+
+    @Test
+    fun `a date line is never a name`() {
+        assertNull(PartyExtractor.cleanedName("1 ธ.ค. 69 19:48 น.", 1))
+        assertNull(PartyExtractor.cleanedName("30 พ.ย. 69, 04:04", 2))
+    }
+
+    @Test
+    fun `a leading honorific is dropped from the payee`() {
+        assertEquals("พรทิพย์ งามอารมย์", PartyExtractor.stripHonorific("นางสาว พรทิพย์ งามอารมย์"))
+        assertEquals("สมชาย ใจดี", PartyExtractor.stripHonorific("นายสมชาย ใจดี"))
+        assertEquals("SOMCHAI JAIDEE", PartyExtractor.stripHonorific("MR. SOMCHAI JAIDEE"))
+        // `นาง` must not eat the `นาง` of `นางสาว`.
+        assertEquals("สาว สมศรี", PartyExtractor.stripHonorific("นาง สาว สมศรี"))
+    }
+
+    @Test
+    fun `an honorific alone is not a name`() {
+        assertNull(PartyExtractor.cleanedName("นางสาว", 0))
+    }
+
+    @Test
+    fun `a name with an honorific is stored without it`() {
+        assertEquals(
+            "พรทิพย์ งามอารมย์",
+            PartyExtractor.cleanedName("นางสาว พรทิพย์ งามอารมย์", 3)?.value,
+        )
+    }
+
+    @Test
+    fun `an amount or a mask line is never a name`() {
+        assertNull(PartyExtractor.cleanedName("34.00 บาท", 0))
+        assertNull(PartyExtractor.cleanedName("XXX-X-X2914-X", 0))
+    }
+
+    @Test
+    fun `the merchant inside a product line wins over the product`() {
+        val merchant = PartyExtractor.merchantPayee(listOf("SCB มณี SHOP (ปุ๊ เรือสำเภา)"))
+        assertTrue(merchant.value?.contains("ปุ๊") == true)
+    }
+}

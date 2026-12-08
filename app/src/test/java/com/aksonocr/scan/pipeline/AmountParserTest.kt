@@ -158,6 +158,32 @@ class AmountParserTest {
     }
 
     @Test
+    fun `an amount glued to its currency code is still read`() {
+        // Bangkok Bank prints `15,640.00THB` with no space: the amount must survive.
+        val main = AmountParser.pickMain(
+            AmountParser.candidates(listOf("จำนวนเงิน", "15,640.00THB")),
+        )
+        assertEquals(1564000L, main?.satang)
+        assertEquals(true, main?.hasLabel)
+        assertEquals(true, main?.hasCurrency)
+    }
+
+    @Test
+    fun `a year is not money`() {
+        // `08 ธ.ค. 2569` must not offer 2,569.00 as a candidate.
+        val candidates = AmountParser.candidates(listOf("08 ธ.ค. 2569 00:49"))
+        assertEquals(false, candidates.any { it.satang == 256900L })
+        assertEquals(null, AmountParser.pickMain(candidates))
+    }
+
+    @Test
+    fun `a labelled year like amount is still money`() {
+        // The guard is skipped when a label says it is money.
+        val main = AmountParser.pickMain(AmountParser.candidates(listOf("ยอดโอน 2500")))
+        assertEquals(250000L, main?.satang)
+    }
+
+    @Test
     fun `a per-scheme amount label is recognised`() {
         // เป๋าตัง prints `จำนวนเงินที่ชำระ` above the amount actually paid.
         val main = AmountParser.pickMain(AmountParser.candidates(listOf("จำนวนเงินที่ชำระ 105.00")))

@@ -91,7 +91,7 @@ confidence 0.35) เพื่อให้ผู้ใช้มีอะไรใ
 | คู่สัญญา | `PAYEE_MISSING`, `PAYEE_LOW_CONFIDENCE`, `SELF_TRANSFER_SUSPECTED` |
 | QR | `QR_PRESENT`, `QR_MISSING`, `QR_CRC_INVALID`, `QR_PROMPTPAY_REJECTED`, `QR_UNRECOGNISED` |
 | ภาพ | `NO_TEXT`, `DETECTION_FAILED`, `LOW_PAGE_CONFIDENCE` |
-| การตัดสิน | `NEEDS_REVIEW`, `DIRECTION_CONFIRMED`, `DIRECTION_GUESSED`, `MULTIPLE_RECORDS` |
+| การตัดสิน | `NEEDS_REVIEW`, `DIRECTION_CONFIRMED`, `DIRECTION_INFERRED`, `DIRECTION_GUESSED`, `MULTIPLE_RECORDS` |
 
 ## 6. กติกาการตัดสิน (SafetyGate)
 
@@ -102,7 +102,8 @@ confidence 0.35) เพื่อให้ผู้ใช้มีอะไรใ
 3. `page.meanConfidence >= 0.70`
 4. มี payee และ `payee.provenance.confidence >= 0.55`
 5. มีวันที่ **ที่ไม่ใช่** วันที่จากไฟล์ (`FILE_DATE`) และไม่เป็นวันในอนาคต
-6. `kind != UNKNOWN`
+6. `kind != UNKNOWN` (ถ้าทายจาก "ผู้รับเป็นบริษัท" จะได้ `DIRECTION_INFERRED` — ไม่บล็อก
+   แต่ถ้าไม่มีหลักฐานเลยจะได้ `DIRECTION_GUESSED` — บล็อก)
 7. ถ้ามี QR ต้อง `crcValid`
 8. ถ้าเป็นใบเสร็จ ยอดต้องกระทบกันได้
 
@@ -135,6 +136,14 @@ confidence 0.35) เพื่อให้ผู้ใช้มีอะไรใ
 หลักการจับคู่: fold ชื่อ (ไม่สนช่องว่าง/เครื่องหมาย/วรรณยุกต์) แล้วเทียบแบบ substring
 ทั้งสองทาง และต้องยาว ≥ 4 ตัวอักษร เพื่อไม่ให้ชื่อสั้น ๆ จับคู่กันเอง
 
+การทำความสะอาดชื่อ (มาจากเคสจริงของ KTB):
+
+- **ชื่อธนาคารถูกปฏิเสธ** เสมอ — KTB พิมพ์ `กรุงไทย` ในที่ที่แอปอื่นพิมพ์ชื่อผู้โอน
+  → `Banks.isBankName()` (ชื่อไทย = equality หรือ + `จำกัด/มหาชน`, ชื่ออังกฤษ = contains)
+- **คำนำหน้าถูกตัด** — `นางสาว พรทิพย์ งามอารมย์` → `พรทิพย์ งามอารมย์`
+  (บรรทัดที่เป็นคำนำหน้าล้วน เช่น `นางสาว` → ไม่ใช่ชื่อ)
+- โลโก้ (`QKe`) และบรรทัด mask/จำนวน ไม่ใช่ชื่อ
+
 ## 10. รูปแบบสลิปที่ทดสอบไว้แล้ว
 
 `SlipPipelineTest` ล็อกเลย์เอาต์จริงของ **make by KBank** ไว้ (ข้อมูลสังเคราะห์):
@@ -164,6 +173,15 @@ XXX-X-XXXXXX3561-X
 | วันที่ถูกอ่านเป็น `98 ธ.ค. 2569` | `DRAFT` + `DATE_FROM_FILE` (ถ้ามี fallback) หรือ `DATE_MISSING` |
 | วันที่ในสลิปเป็นอนาคต | `DRAFT` + `DATE_IN_FUTURE` |
 | ผู้รับคือชื่อของเจ้าของเอง | `SELF_TRANSFER` + `SELF_TRANSFER_SUSPECTED` |
+| **KTB NEXT**: ไม่มีบรรทัดบัญชีที่ปิด เลย | ยอดยัง anchor ได้ด้วย label ค่าธรรมเนียมที่อยู่บรรทัดถัดไป (`AMOUNT_STRUCTURAL`) |
+| **KTB NEXT**: พิมพ์ `กรุงไทย` เป็นบรรทัดของแอป | ชื่อธนาคารต้องไม่กลายเป็นชื่อผู้โอน (`sender = null`) |
+| payee มีคำนำหน้า `นางสาว` | ถูกตัดเหลือ `พรทิพย์ งามอารมย์` |
+| ปี พ.ศ. `2569` ในบรรทัดวันที่ | ไม่ถูกเสนอเป็นยอดเงิน (score 0 หายไปจาก diagnostics) |
+| **BBL**: ยอดพิมพ์ติดสกุลเงิน `15,640.00THB` | อ่านได้ 1564000 satang (เดิมโดน "ตัวอักษรถัดไป" ตัดทิ้ง) |
+| **KBank**: หัวสลิปเป็นโลโก้ ไม่มีคำบอกทิศทาง | ผู้รับเป็นบริษัท (`MPAY`, `COUNTER SERVICE`) → `SPENDING` + `DIRECTION_INFERRED`; ผู้รับเป็นบุคคล → ยัง `UNKNOWN` |
+| **SCB**: แคปชันใต้ QR (`ผู้รับเงินสามารถสแกน…`) | ไม่กลายเป็น payee และไม่ถูกอ่านเป็น "เงินเข้า" |
+| KBank พิมพ์ `ธ.กสิกรไทย` เหนือบัญชี | ชื่อธนาคารไม่กลายเป็นชื่อผู้โอน (ตัด prefix `ธ.` ก่อนเทียบ) |
+| บรรทัดวันที่/เวลา (`1 ธ.ค. 69 19:48 น.`) | ไม่ถูกใช้เป็นชื่อคน |
 
 ## 11. AI Agent API (Module ถัดไป) — contract ที่เตรียมไว้แล้ว
 
