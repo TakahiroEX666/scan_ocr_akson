@@ -1,0 +1,105 @@
+# STATUS — จุดทำงานล่าสุด (handoff)
+
+> ไฟล์นี้มีไว้ให้อ่าน**ก่อนทำงานต่อ** (โดยเฉพาะหลัง context ถูก compact)
+> อัปเดตล่าสุด: หลัง build ผ่าน + `det.onnx` bundle แล้ว (PP-OCRv6_tiny_det)
+
+## 1. สถานะปัจจุบัน (สั้น)
+
+- **build ผ่าน** (GitHub Actions: unit tests + assembleDebug) — CI เป็นด่านเดียว (ไม่มี SDK ในที่ทำงานนี้)
+- **det ทำงานแล้ว**: `det=hybrid/bundled/1780590B` = PP-OCRv6_tiny_det (0.43M, Apache-2.0) อยู่ใน
+  `app/src/main/assets/akson_ocr/det.onnx`; `.gitignore` ยกเว้นไว้แล้ว; CI เตือนถ้าไม่มี
+- **Lab ล่าสุด 12 เคส**: `autoOk 7 · draft 5 · reject 0 · unsafe 0` · accuracy เทียบ golden = 1.00 ทุกฟิลด์
+- **ยังไม่มี receipt ในแล็บ** (D3 ยังไม่เริ่ม) และ **`expect.json` ยังไม่มี `lines[]`** → `recall = null` ทุกเคส
+
+## 2. สถาปัตยกรรมย่อ (ทั้งหมดอยู่ใน `app/src/main/java/com/aksonocr/scan/`)
+
+```
+Bitmap ──► buildDetectionInput (ROI/realtime, upscale ≤1600)
+        ──► HybridTextDetector  (ML_KIT | ONNX | HYBRID)
+              • MLKitTextDetector      box แกนตรง, ไม่มี score
+              • OnnxDbTextDetector     DB det → DbDetPostProcessor (polygon/score)
+              • BoxMerge.union         IoU<0.5 เท่านั้นที่เพิ่ม (กันอ่านซ้ำ)
+        ──► BoxSplitter            กล่อง ≥2.2× median = หลายบรรทัด
+        ──► Akson rec (rec.onnx + rec_charset.json, BGR, H=48)
+        ──► PageArtifact (lines, qrRaw, detectedBoxes/onnxBoxes/mlkitBoxes/emptyBoxes, versions)
+        ──► FinancePipeline.analyze (±QR, ±entities, ±ownerNames)
+              SlipQr → DocClassifier → RecordExtractor/Receipt/RowSegmenter → SafetyGate
+        ──► RunRecord (records[].decision + reasons + description)
+```
+
+## 3. ค่าที่ "ล็อก" แล้ว (ห้ามแก้โดยไม่มีตัวเลขรองรับ)
+
+| เรื่อง | ค่า | เหตุผล (เคสจริง) |
+|---|---|---|
+| det params | **thresh 0.2 / boxThresh 0.4 / unclip 1.4** | ตรงกับ `Slip-Thai-Reader` (`det_tiny.onnx` ตัวเดียวกัน) ที่หาชื่อบนสลิป KBank เจอ; ค่า 0.3/0.6 ทำให้ชื่อหลุด |
+| det input | **ย่อให้ด้านยาว 960, round ×32, cap 2000** | เดียวกัน (996×1326 → 736×960) |
+| det color | **BGR** + mean/std PP-OCR | ตรงกับ reference (ถ้าจะลอง RGB ต้องมีตัวเลข recall รองรับ) |
+| anchor ยอด | `MIN_ANCHOR_LINE_CONFIDENCE = 0.90` | ยอดอ่านได้ 0.93 บนสลิปจริง (เดิม 0.95 ทำให้ DRAFT เปล่า ๆ) |
+| ยอดที่ auto-import | ต้องมี label+สกุล/ทศนิยม **หรือ** amount slot (mask อยู่บน/ค่าธรรมเนียมอยู่ล่าง) | กันยอดผิดแบบเงียบ |
+| payee | ตัดคำนำหน้า, ปฏิเสธชื่อธนาคาร (`Banks.isBankName`), mask, โลโก้ (`QKe`, `Prompt`/`Pay`), แคปชัน QR, บรรทัดวันที่ | จากสลิป BBL/KBank/SCB |
+| ชื่อที่ถูกตัดบรรทัด | `completeWrappedName()` ต่อให้ถ้าวงเล็บเปิดค้าง (`WONGNAI MERCHANT (QR` + `BY TTB)`) | เคส 020204 |
+| เอกสารที่ไม่ใช่สลิป | `NON_SLIP_DOCUMENT` (หุ้น/FX/broker) → REJECT | Dime! ยืนยันซื้อหุ้น USD |
+
+## 4. ปัญหาที่ค้างอยู่ (ตามลำดับความสำคัญ)
+
+1. **ชื่อ KBank 2 ใบ (020159, 020202) ยังหาย**: `boxes=11 read=11 empty=0` = ไม่มี box ที่ตำแหน่งชื่อ
+   → เพิ่งปรับ det params ให้ตรง reference **ยังไม่ได้รับผลรอบใหม่** (ต้องดู `onnx=…`/`mlkit=…`)
+2. **REC อ่านเพี้ยน 1–2 ตัว**: `อาหารตามสั่งแม่น้อง` → `วาหารตามสั่งแม่น้อ` (ยอดถูก)
+   → ทางแก้ที่วางไว้: A/B PP-OCRv5 Thai rec (7.5 MB) เฉพาะบรรทัด score ต่ำ
+3. **ใบเสร็จ/statement**: ยังไม่ทดสอบ (ต้องมีภาพ) — reading order/คอลัมน์จาก polygon ยังไม่ทำ
+4. **`recall` ยังวัดไม่ได้**: รอ `expect.lines[]` (บรรทัดที่พิมพ์จริงบนภาพ)
+
+## 5. ขั้นถัดไป (ลำดับที่ตกลง)
+
+- **D1 (รอผล)**: หลัง det params ใหม่ → Run all 12 เคส → ดู `onnx=` และชื่อใน `lines`
+  - ถ้า `onnx` เพิ่มและชื่อมา → ปิดเรื่อง det
+  - ถ้ายังไม่มา → ลอง RGB และ/หรือ boxThresh 0.35 (ทีละตัว พร้อมตัวเลข)
+- **D2**: two-tier batch (ML Kit เร็ว → refine เฉพาะ DRAFT) + worker 2 ตัว + progress/cancel
+- **D3**: ใบเสร็จ — reading order จาก polygon, จับคู่ชื่อสินค้า↔ราคา, totals cross-check
+- **D4**: rec A/B (PP-OCRv5 Thai)
+
+## 6. กติกาการทำงาน (สำคัญ)
+
+- **build/test ผ่าน GitHub Actions เท่านั้น** (workflow `workflow_dispatch`) — ไม่มี Gradle/SDK ในเครื่องที่ผมทำงาน
+- **ไฟล์ที่เปิดอยู่ใน editor**: การแก้จะอยู่ใน buffer จนกว่าจะ Save → **ต้อง Save ก่อน commit** (เคยทำให้ CI ฟ้อง error ซ้ำ)
+- อย่ารัน `cargo fmt` ทั้ง crate (ดู `AGENTS.md`), Rust tests: `mkdir -p build && cd src-tauri && cargo test --lib`
+- หลังแก้ทุกครั้ง: ตรวจวงเล็บ/ปีกกา (ตัวนับที่ข้าม string/comment) + รัน simulation ของ logic ที่เพิ่งแก้ ถ้าทำได้
+
+## 7. ไฟล์อ้างอิงสำคัญ
+
+| ไฟล์ | เนื้อหา |
+|---|---|
+| `docs/PIPELINE.md` | stage, reason codes, gate rules, dataset/description, playbook เพิ่มธนาคาร |
+| `docs/DETECTION.md` | hybrid det, ค่าที่ตรงกับ reference, DB postprocess, วิธีวัด recall |
+| `docs/LAB.md` | corpus, `expect.json` (รวม `lines[]`), metric, accept-golden |
+| `docs/MODELS.md` | rec.onnx / det.onnx (imported > bundled) |
+| `AGENTS.md`, `agent.md` | กติกาโปรเจกต์/บิลด์ |
+| `/result/ocrlab/` | เคส + ผลรัน (JSON) ที่ผู้ใช้ให้มา |
+| `/demo/`, `/newref/` | ภาพสลิปจริง และโปรเจกต์อ้างอิง (อ่านเท่านั้น) |
+
+## 8. Resume protocol (ทำทุกครั้งหลัง context ถูก compact)
+
+ถ้าเพิ่งกลับมาโดยไม่มีบริบทของการคุยก่อนหน้า ให้ทำตามลำดับนี้ **ก่อนแก้โค้ดใด ๆ**:
+
+1. อ่าน `docs/STATUS.md` (ไฟล์นี้) → `docs/DETECTION.md` → `docs/PIPELINE.md`
+2. อ่านไฟล์ที่แก้ล่าสุด 3–5 ไฟล์ (ดูหัวข้อ 3 ว่าล็อกอะไรไว้):
+   `pipeline/DbDetPostProcessor.kt`, `data/detection/OnnxDbTextDetector.kt`,
+   `pipeline/PartyExtractor.kt`, `pipeline/RecordExtractor.kt`, `lab/LabRunner.kt`
+3. อ่าน `<latest>` ใน `/result/ocrlab/results/` → เอา `det=`, `boxes/read/empty`, `onnx=`, `mlkit=`, `decision`, `reasons`
+4. **สรุปกลับให้ผู้ใช้ 5 บรรทัด**: ทำอะไรเสร็จ / ค่าที่ล็อก / ปัญหาค้าง / ขั้นถัดไป / สิ่งที่ต้องขอ
+   แล้วค่อยเริ่มงาน — ห้ามเดาว่าจำอะไรได้
+5. ถ้าจะเปลี่ยนค่าที่อยู่ในหัวข้อ 3 **ต้องมีตัวเลขรองรับ** (recall/boxes/decision จาก lab) และบอกผู้ใช้ว่าวัดจากอะไร
+
+### คำสั่งที่ผู้ใช้ควรพิมพ์หลัง compact
+
+```
+อ่าน docs/STATUS.md แล้วทำงานต่อจาก D1 (ตรวจผล det params ใหม่)
+```
+
+### วิธีทดสอบว่า agent ยัง "เหมือนเดิม" (3 คำถาม)
+
+| ถาม | คำตอบที่ถูก |
+|---|---|
+| det ใช้ค่าไหน และเพราะอะไร | 0.2 / 0.4 / 1.4 + resize 960 round ×32 — ตรงกับ reference `det_tiny.onnx` ตัวเดียวกัน |
+| ชื่อ KBank ยังหายเพราะอะไร | ไม่มี box ที่ตำแหน่งชื่อ (boxes=read, empty=0) — ยังไม่ใช่ parser/REC; รอผล det params ใหม่ |
+| ขั้นถัดไปคืออะไร | D1 ตรวจผล det → D2 two-tier batch → D3 ใบเสร็จ (polygon/columns) → D4 rec A/B |

@@ -83,6 +83,10 @@ data class PageArtifact(
     val qrRaw: String? = null,
     /** How many boxes the detector returned for this page. */
     val detectedBoxes: Int = 0,
+    /** Boxes contributed by the DB detector (0 when only ML Kit ran). */
+    val onnxBoxes: Int = 0,
+    /** Boxes contributed by ML Kit (0 when only the DB detector ran). */
+    val mlkitBoxes: Int = 0,
     /**
      * Boxes that were detected but read as **empty**. They are the difference between "the name is
      * not on the slip" and "the name is there but ML Kit never boxed it" (or boxed it and the

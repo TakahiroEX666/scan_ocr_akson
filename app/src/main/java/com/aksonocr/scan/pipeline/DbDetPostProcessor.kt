@@ -22,16 +22,20 @@ object DbDetPostProcessor {
     /**
      * @param threshold pixels above this belong to a text region.
      * @param boxThreshold components whose mean probability is lower are dropped.
-     * @param unclipRatio how far a region grows before it becomes a box (`1.5` = PP-OCR default).
+     * @param unclipRatio how far a region grows before it becomes a box.
      * @param minBoxSize regions thinner than this (in map pixels) are noise.
      * @param maxCandidates a hard cap, so a pathological page cannot explode the line list.
      * @param scaleX `sourceWidth / mapWidth`, applied at the end.
      * @param scaleY `sourceHeight / mapHeight`, applied at the end.
+     *
+     * The defaults are the ones the working reference app uses for the *same* `det_tiny.onnx`
+     * (0.2 / 0.4 / 1.4). They matter: at the PP-OCR textbook 0.3 / 0.6 the faint Thai names on a
+     * KBank slip were dropped (mean probability ~0.45), so the slip lost its payer and payee.
      */
     data class Config(
-        val threshold: Float = 0.3f,
-        val boxThreshold: Float = 0.6f,
-        val unclipRatio: Float = 1.5f,
+        val threshold: Float = 0.2f,
+        val boxThreshold: Float = 0.4f,
+        val unclipRatio: Float = 1.4f,
         val minBoxSize: Int = 3,
         val maxCandidates: Int = 1000,
         val scaleX: Float = 1f,

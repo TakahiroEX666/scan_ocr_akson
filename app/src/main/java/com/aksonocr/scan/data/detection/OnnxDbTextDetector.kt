@@ -25,8 +25,9 @@ import kotlin.math.roundToInt
  *
  * Everything is read from the model's own metadata (`inputNames`, `TensorInfo.shape`); the
  * preprocessing follows the PP-OCR convention:
- * * resize so the longer side is [limitSideLength] (never above [maxSideLength]), both sides a
- *   multiple of 32;
+ * * **shrink** the longer side to [limitSideLength] (never upscale) and round both sides to a
+ *   multiple of 32 — the reference app feeds `det_tiny.onnx` a 960-long-side image, and feeding it
+ *   a larger one loses the faint Thai lines it would otherwise find;
  * * values `(v/255 - mean) / std` with the PP-OCR mean/std;
  * * channel order **BGR**, because the reference pipeline reads images with OpenCV — flip
  *   [channelOrder] if a future export expects RGB.
@@ -35,9 +36,9 @@ class OnnxDbTextDetector(
     modelBytes: ByteArray,
     private val limitSideLength: Int = DEFAULT_LIMIT_SIDE,
     private val maxSideLength: Int = DEFAULT_MAX_SIDE,
-    private val threshold: Float = 0.3f,
-    private val boxThreshold: Float = 0.6f,
-    private val unclipRatio: Float = 1.5f,
+    private val threshold: Float = 0.2f,
+    private val boxThreshold: Float = 0.4f,
+    private val unclipRatio: Float = 1.4f,
     private val channelOrder: ChannelOrder = ChannelOrder.BGR,
 ) : Closeable {
 
@@ -158,20 +159,24 @@ class OnnxDbTextDetector(
         }
     }
 
-    /** Resize so the longer side is [limitSideLength] and both sides are multiples of 32. */
+    /**
+     * Shrinks so the longer side is [limitSideLength] and both sides are multiples of 32, matching
+     * the reference `DetResizeForTest` (which rounds, not ceils). A small image is left at its own
+     * size — `det_tiny` was trained on ~960 px long sides and does worse on blown-up input.
+     */
     internal fun targetSize(sourceWidth: Int, sourceHeight: Int): Pair<Int, Int> {
         val fixedW = fixedWidth
         val fixedH = fixedHeight
         if (fixedW != null && fixedH != null) return fixedW to fixedH
 
         val longSide = max(sourceWidth, sourceHeight)
-        val ratio = if (longSide < limitSideLength) {
+        val scale = if (longSide > limitSideLength) {
             limitSideLength.toFloat() / longSide.toFloat()
         } else {
             1f
         }
-        val capRatio = min(1f, maxSideLength.toFloat() / (longSide * ratio))
-        val effective = ratio * capRatio
+        val cap = min(1f, maxSideLength.toFloat() / (longSide * scale).coerceAtLeast(1f))
+        val effective = scale * cap
         val width = roundToMultipleOf32((sourceWidth * effective).roundToInt())
         val height = roundToMultipleOf32((sourceHeight * effective).roundToInt())
         return width to height
@@ -179,7 +184,8 @@ class OnnxDbTextDetector(
 
     private fun roundToMultipleOf32(value: Int): Int {
         val clamped = value.coerceAtLeast(SIZE_STEP)
-        return ceil(clamped.toFloat() / SIZE_STEP.toFloat()).toInt() * SIZE_STEP
+        // `round`, like DetResizeForTest: the reference rounds to the nearest multiple of 32.
+        return ((clamped + SIZE_STEP / 2) / SIZE_STEP) * SIZE_STEP
     }
 
     private fun buildInput(bitmap: Bitmap, width: Int, height: Int): OnnxTensor {
@@ -279,7 +285,7 @@ class OnnxDbTextDetector(
         private const val MIN_MODEL_BYTES = 1024
         private const val INFERENCE_THREADS = 2
         private const val DEFAULT_LIMIT_SIDE = 960
-        private const val DEFAULT_MAX_SIDE = 1600
+        private const val DEFAULT_MAX_SIDE = 2000
         private const val SIZE_STEP = 32
         private const val MIN_BOX_PIXELS = 4
         const val DEFAULT_MAX_LINES = 300

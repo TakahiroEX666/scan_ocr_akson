@@ -35,13 +35,18 @@ ML Kit ให้ box แกนตรง **ไม่มี score** และบ�
   - ลำดับ: **imported > bundled** (เหมือน rec.onnx)
 - `ModelRepository.detVersionText()` → `imported/…B`, `bundled/…B`, `none` (เก็บใน `versions.detector`)
 
-### Preprocessing (PP-OCR convention)
+### Preprocessing (PP-OCR convention — ตรงกับ reference ที่ใช้ได้จริง)
 
 ```
-resize: ให้ด้านยาว = 960 px (ไม่เกิน 1600) และทั้งสองด้านเป็น múltiple ของ 32
+resize: ย่อ (ไม่ขยาย) ให้ด้านยาว = 960 px, round ทั้งสองด้านเป็น múltiple ของ 32, cap 2000
 normalize: (v/255 - mean) / std   mean=[0.485,0.456,0.406] std=[0.229,0.224,0.225]
-channel order: BGR (เพราะ reference pipeline อ่านภาพด้วย OpenCV)
+channel order: BGR (reference อ่านภาพด้วย OpenCV)
 ```
+
+> **ทำไมต้องตรงกับ reference**: `Slip-Thai-Reader` ใช้โมเดล **ตัวเดียวกัน** (`det_tiny.onnx` ~1.8 MB)
+> และหาชื่อบนสลิป KBank เจอ ส่วนของเราต้องใช้ค่าเดียวกันนี้:
+> `limitSideLen=960, thresh=0.2, boxThresh=0.4, unclipRatio=1.4`
+> (ก่อนหน้านี้เราใช้ 0.3/0.6 และป้อนภาพใหญ่กว่า ⇒ ชื่อไทยที่ mean prob ~0.45 ถูกตัดทิ้ง)
 
 ถ้า export ใหม่เป็น RGB ให้เปลี่ยน `OnnxDbTextDetector.ChannelOrder` (มีให้เลือกอยู่แล้ว)
 
@@ -50,13 +55,13 @@ channel order: BGR (เพราะ reference pipeline อ่านภาพด�
 DB (Differentiable Binarization) ให้ **probability map** ไม่ใช่ box:
 
 ```
-prob > 0.3 → 8-connected components → mean score ≥ 0.6 → min size 3 px
-   → unclip: offset = (w*h*1.5) / (2*(w+h))  → scale กลับเป็นพิกัดภาพจริง
+prob > 0.2 → 8-connected components → mean score ≥ 0.4 → min size 3 px
+   → unclip: offset = (w*h*1.4) / (2*(w+h))  → scale กลับเป็นพิกัดภาพจริง
 ```
 
-ค่าทั้งหมดอยู่ใน `DbDetPostProcessor.Config` และถูกส่งจาก `OnnxDbTextDetector` (threshold 0.3 /
-box 0.6 / unclip 1.5 = ค่า default ของ PP-OCR) — test ครอบทั้ง blob ปกติ, blob ที่ score ต่ำ,
-blob เล็กเกิน, logits (ต้อง sigmoid ก่อน), และการ scale
+ค่าทั้งหมดอยู่ใน `DbDetPostProcessor.Config` (default = 0.2 / 0.4 / 1.4 ตาม reference)
+และถูกส่งจาก `OnnxDbTextDetector` — test ครอบทั้ง blob ปกติ, blob ที่ score ต่ำ,
+blob เล็กเกิน, logits (ต้อง sigmoid ก่อน), การ scale และ **ค่าดีฟอลต์ต้องตรงกับ reference**
 
 ## 4. การรวมสอง detector (`pipeline/BoxMerge.kt`)
 

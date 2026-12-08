@@ -41,7 +41,8 @@ class HybridTextDetector(
         // nullable for the branches that follow it.
         if (dbDetector == null || mode == DetectMode.ML_KIT) {
             lastMode = DetectMode.ML_KIT
-            return mlKit.detectLineBoxes(bitmap, maxLines)
+            val boxes = mlKit.detectLineBoxes(bitmap, maxLines)
+            return boxes.copy(mlkitBoxes = boxes.boxes.size)
         }
         lastMode = mode
 
@@ -52,9 +53,17 @@ class HybridTextDetector(
                     // A DB detector that finds nothing is either a wrong model or an empty page;
                     // ML Kit decides (and its failure is reported when both fail).
                     val fallback = mlKit.detectLineBoxes(bitmap, maxLines)
-                    DetectionResult(fallback.boxes, primary.failure ?: fallback.failure)
+                    DetectionResult(
+                        boxes = fallback.boxes,
+                        failure = primary.failure ?: fallback.failure,
+                        mlkitBoxes = fallback.boxes.size,
+                    )
                 } else {
-                    primary
+                    DetectionResult(
+                        boxes = primary.boxes,
+                        failure = primary.failure,
+                        onnxBoxes = primary.boxes.size,
+                    )
                 }
             }
 
@@ -62,7 +71,12 @@ class HybridTextDetector(
                 val primary = dbDetector.detect(bitmap, maxLines)
                 val secondary = mlKit.detectLineBoxes(bitmap, maxLines)
                 val merged = merge(primary.boxes, secondary.boxes, maxLines)
-                DetectionResult(merged, primary.failure ?: secondary.failure)
+                DetectionResult(
+                    boxes = merged,
+                    failure = primary.failure ?: secondary.failure,
+                    onnxBoxes = primary.boxes.size,
+                    mlkitBoxes = secondary.boxes.size,
+                )
             }
 
             // Unreachable: ML Kit was handled above. Present so the `when` stays exhaustive.

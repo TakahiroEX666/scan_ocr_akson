@@ -69,10 +69,20 @@ class DbDetPostProcessorTest {
         val width = 40
         val height = 20
         val prob = map(width, height)
-        // Above the pixel threshold (0.3) but below the box threshold (0.6): noise, not text.
-        prob.blob(width, left = 10, top = 5, right = 12, bottom = 7, value = 0.4f)
+        // Above the pixel threshold (0.2) but below the box threshold (0.4): noise, not text.
+        prob.blob(width, left = 10, top = 5, right = 12, bottom = 7, value = 0.3f)
 
         assertTrue(DbDetPostProcessor.process(prob, width, height).isEmpty())
+    }
+
+    @Test
+    fun `the defaults match the reference app for det_tiny`() {
+        // Copied from the working reference (`Slip-Thai-Reader` DET_CONFIG): at the textbook
+        // PP-OCR 0.3 / 0.6 the faint Thai names on a KBank slip were dropped.
+        val defaults = DbDetPostProcessor.Config()
+        assertEquals(0.2f, defaults.threshold, 1e-6f)
+        assertEquals(0.4f, defaults.boxThreshold, 1e-6f)
+        assertEquals(1.4f, defaults.unclipRatio, 1e-6f)
     }
 
     @Test

@@ -18,8 +18,13 @@ object RecordExtractor {
 
     private val REF_TOKEN = Regex("[A-Za-z0-9]{8,}")
 
-    /** A misread digit is the risk we cannot remove, so a shaky amount line never anchors. */
-    private const val MIN_ANCHOR_LINE_CONFIDENCE = 0.95f
+    /**
+     * A misread digit is the risk we cannot remove, so a shaky amount line never anchors.
+     *
+     * 0.90, not 0.95: a real KBank slip read its amount line at 0.930 (a clean line, one decimal
+     * point) and 0.95 turned that into an unconfirmed amount and a draft for no reason.
+     */
+    private const val MIN_ANCHOR_LINE_CONFIDENCE = 0.90f
 
     fun slipRecord(
         page: PageArtifact,

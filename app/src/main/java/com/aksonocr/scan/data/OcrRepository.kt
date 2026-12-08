@@ -320,6 +320,8 @@ class OcrRepository(
             upsideDown = readUpsideDown,
             qrRaw = qrRaw,
             detectedBoxes = linesToRead.size,
+            onnxBoxes = detection.onnxBoxes,
+            mlkitBoxes = detection.mlkitBoxes,
             emptyBoxes = emptyBoxes.toList(),
             timingsMs = mapOf(
                 "detectMs" to detectMs,
@@ -387,6 +389,8 @@ class OcrRepository(
     private class DetectionRun(
         val boxes: List<LineBox>,
         val failure: String?,
+        val onnxBoxes: Int = 0,
+        val mlkitBoxes: Int = 0,
     )
 
     /**
@@ -408,7 +412,12 @@ class OcrRepository(
         try {
             val result = detector.detectLineBoxes(input.bitmap, maxLines, detectMode)
             detectionFinished = true
-            return DetectionRun(result.boxes.map { input.mapToSource(it) }, result.failure)
+            return DetectionRun(
+                boxes = result.boxes.map { input.mapToSource(it) },
+                failure = result.failure,
+                onnxBoxes = result.onnxBoxes,
+                mlkitBoxes = result.mlkitBoxes,
+            )
         } finally {
             val remaining = activeDetections.decrementAndGet()
             when {

@@ -590,7 +590,8 @@ class LabActivity : AppCompatActivity() {
     private fun timingsLine(score: CaseScore): String {
         val page = score.run?.page
         val boxes = if (page != null) {
-            "  boxes=" + page.detectedBoxes + " read=" + page.lines.size + " empty=" + page.emptyBoxes.size
+            "  boxes=" + page.detectedBoxes + " (onnx=" + page.onnxBoxes + " mlkit=" + page.mlkitBoxes + ")" +
+                " read=" + page.lines.size + " empty=" + page.emptyBoxes.size
         } else {
             ""
         }

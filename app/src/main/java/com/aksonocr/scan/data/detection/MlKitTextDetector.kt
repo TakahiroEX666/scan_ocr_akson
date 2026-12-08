@@ -17,8 +17,12 @@ import java.io.Closeable
 /** Result of one detection pass: boxes, and why they might be missing. */
 data class DetectionResult(
     val boxes: List<LineBox> = emptyList(),
-    /** Non-null when ML Kit itself failed (as opposed to "this image has no text"). */
+    /** Non-null when the detector itself failed (as opposed to "this image has no text"). */
     val failure: String? = null,
+    /** How many boxes the DB detector contributed (0 when it did not run). */
+    val onnxBoxes: Int = 0,
+    /** How many boxes ML Kit contributed (0 when it did not run). */
+    val mlkitBoxes: Int = 0,
 )
 
 /**

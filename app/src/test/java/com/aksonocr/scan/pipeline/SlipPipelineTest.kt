@@ -355,6 +355,55 @@ class SlipPipelineTest {
     }
 
     @Test
+    fun `a name split by the detector is joined in the payee`() {
+        // The real make slip printed `WONGNAI MERCHANT (QR BY TTB)`; the detector split it in two.
+        val page = PageArtifact(
+            lines = listOf(
+                line("ชำระเงินสำเร็จ", 40),
+                line("07 ธ.ค. 2569 22:29", 80),
+                line("XXX-X-x2914-x", 160),
+                line("WONGNAI MERCHANT (QR", 200),
+                line("BY TTB)", 240),
+                line("XXX-X-X2203-x", 280),
+                line("110.00 บาท", 400, confidence = AMOUNT_CONFIDENCE),
+                line("ค่าธรรมเนียม", 440),
+                line("0.00 บาท", 480),
+            ),
+            imageWidth = 1000,
+            imageHeight = 1085,
+        )
+        val run = FinancePipeline.analyze(page, todayIso = TODAY)
+
+        assertEquals("WONGNAI MERCHANT (QR BY TTB)", run.records.first().record.payee.value)
+    }
+
+    @Test
+    fun `an amount line read at ninety three percent still anchors`() {
+        // A real KBank slip read `500.00 บาท` at 0.930; the old 0.95 threshold drafted it for no
+        // reason even though the box sat right under the masked account.
+        val page = PageArtifact(
+            lines = listOf(
+                line("โอนเงินสำเร็จ", 40),
+                line("1 ธ.ค. 69 13:47 น.", 80),
+                line("ธ.กสิกรไทย", 120),
+                line("XXX-X-X7547-x", 160),
+                line("นาย วีโรจน์ เฟื่องสินธ์", 200),
+                line("XXX-X-x2914-x", 240),
+                line("500.00 บาท", 320, confidence = 0.93f),
+                line("ค่าธรรมเนียม", 360),
+                line("0.00 บาท", 400),
+            ),
+            imageWidth = 996,
+            imageHeight = 1326,
+        )
+        val run = FinancePipeline.analyze(page, todayIso = TODAY)
+        val decided = run.records.first()
+
+        assertTrue(decided.reasons.contains(ReasonCode.AMOUNT_STRUCTURAL))
+        assertEquals(Decision.AUTO_OK, decided.decision)
+    }
+
+    @Test
     fun `a broker trade confirmation is rejected, never imported as baht`() {
         // A Dime!/KKP US-stock confirmation prints `จำนวนเงิน` and several amounts, so without a
         // non-slip gate a USD 2.96 share purchase would be imported as 2.96 baht of spending.

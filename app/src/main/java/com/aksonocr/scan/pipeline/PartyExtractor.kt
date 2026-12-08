@@ -107,9 +107,12 @@ object PartyExtractor {
 
         return Result(
             sender = labelledSender.takeUnless { it.isEmpty } ?: positionalSender ?: TextField.EMPTY,
-            receiver = labelledReceiver.takeUnless { it.isEmpty }
-                ?: positionalReceiver
-                ?: merchant,
+            receiver = completeWrappedName(
+                labelledReceiver.takeUnless { it.isEmpty }
+                    ?: positionalReceiver
+                    ?: merchant,
+                lines,
+            ),
             // The first mask whose digits were read: a garbled mask still marks the position but
             // cannot name an account (SCB prints the sender mask as `S-ZZ9XXX-XXX`).
             accountLast4 = masked.firstOrNull { it.second != null }?.let { entry ->
@@ -134,6 +137,32 @@ object PartyExtractor {
 
     /** Three mask characters plus a dash is already an account, not a name. */
     private const val MASK_CHARS_FOR_ACCOUNT = 3
+
+    /**
+     * A fragment of the `PromptPay` logo printed beside a name: `Prompt`, `Pay`, `ay`, `ompt`.
+     *
+     * The test is deliberately narrow — the word must be a piece of "promptpay" and contain `mpt`,
+     * so a real `SHOPEE PAY` keeps its `PAY` and a shop called `Promptly` is not swallowed.
+     */
+    fun isPromptPayLogoWord(word: String): Boolean {
+        val plain = word.trim().filter { it.isLetter() }.lowercase()
+        if (plain.isEmpty() || plain.length > 9) return false
+        if (plain == "pay" || plain == "ay") return true
+        return plain.length >= 3 && plain.contains("mpt") && "promptpay".contains(plain)
+    }
+
+    /**
+     * Joins a name whose opening parenthesis was split onto the next line by the detector
+     * (`WONGNAI MERCHANT (QR` + `BY TTB)`), keeping the first line's provenance.
+     */
+    fun completeWrappedName(field: TextField, lines: List<String>): TextField {
+        val value = field.value ?: return field
+        if (value.count { it == '(' } <= value.count { it == ')' }) return field
+        val index = field.provenance?.lineIndex ?: return field
+        val next = lines.getOrNull(index + 1)?.trim().orEmpty()
+        if (next.isEmpty()) return field
+        return field.copy(value = (value.trimEnd() + " " + next).trim())
+    }
 
     /** Short Latin logo tokens (`QKe`) are never names. */
     private const val LOGO_MAX_LENGTH = 4
@@ -212,6 +241,10 @@ object PartyExtractor {
         if (normalized.isEmpty()) return null
         if (isOnlyHonorifics(normalized)) return null
         if (isLogoNoise(normalized)) return null
+        // A line made only of the PromptPay logo's pieces (`Prompt`, `Prompt Pay`, `Pay-`) is an
+        // icon, not a payee. ML Kit reads the logo beside the name and splits it in two.
+        val logoWords = normalized.split(' ').filter { it.isNotBlank() }
+        if (logoWords.isNotEmpty() && logoWords.all { isPromptPayLogoWord(it) }) return null
         // `ธ.กสิกรไทย` is how KBank prints its own bank line: check the name after the prefix.
         if (Banks.isBankName(normalized.removePrefix("ธ.").trim())) return null
         if (Banks.isBankName(normalized)) return null

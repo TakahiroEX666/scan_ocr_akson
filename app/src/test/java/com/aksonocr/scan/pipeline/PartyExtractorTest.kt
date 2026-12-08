@@ -65,6 +65,32 @@ class PartyExtractorTest {
     }
 
     @Test
+    fun `the promptpay logo is not a payee`() {
+        // ML Kit reads the logo beside a name and splits it: `Prompt` + `Pay-`.
+        assertNull(PartyExtractor.cleanedName("Prompt", 6))
+        assertNull(PartyExtractor.cleanedName("Prompt Pay", 6))
+        assertNull(PartyExtractor.cleanedName("Pay-", 8))
+        // A real name on the line next to it is unaffected.
+        assertEquals(
+            "ชรินทิพย์ สิขัณฑกสมิต",
+            PartyExtractor.cleanedName("ชรินทิพย์ สิขัณฑกสมิต", 7)?.value,
+        )
+        // A shop called `Promptly` is not the logo.
+        assertEquals("Promptly Coffee", PartyExtractor.cleanedName("Promptly Coffee", 0)?.value)
+    }
+
+    @Test
+    fun `a name split over two lines is joined when the parenthesis is open`() {
+        val field = PartyExtractor.cleanedName("WONGNAI MERCHANT (QR", 3)!!
+        val joined = PartyExtractor.completeWrappedName(
+            field,
+            listOf("ชำระเงินสำเร็จ", "07 ธ.ค. 2569 22:29", "XXX-X-x2914-x", "WONGNAI MERCHANT (QR", "BY TTB)"),
+        )
+
+        assertEquals("WONGNAI MERCHANT (QR BY TTB)", joined.value)
+    }
+
+    @Test
     fun `a bank word inside a parenthetical does not reject the shop`() {
         // Real make slip: `WONGNAI MERCHANT (QR BY TTB)` is a shop that accepts TTB QR.
         assertEquals(
