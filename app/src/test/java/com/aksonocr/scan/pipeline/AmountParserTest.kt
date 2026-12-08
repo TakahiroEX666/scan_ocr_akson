@@ -112,4 +112,53 @@ class AmountParserTest {
         val second = candidates.firstOrNull { it.lineIndex == 1 }
         assertEquals(false, second?.labelFromPreviousLine)
     }
+
+    @Test
+    fun `a bank profile can add its own amount labels`() {
+        // A label only one bank prints: the generic rules do not know it, the profile does.
+        val lines = listOf("ยอดใช้จ่าย", "1,234.00")
+
+        assertEquals(false, AmountParser.candidates(lines).any { it.hasLabel })
+        assertEquals(true, AmountParser.candidates(lines, listOf("ยอดใช้จ่าย")).any { it.hasLabel })
+    }
+
+    @Test
+    fun `a label two lines above still labels the amount`() {
+        val lines = listOf("จำนวน", "•", "587.27 บาท")
+        val main = AmountParser.pickMain(AmountParser.candidates(lines))
+
+        assertEquals(58727L, main?.satang)
+        assertEquals(true, main?.hasLabel)
+    }
+
+    @Test
+    fun `a numeric line above stops the label search`() {
+        // `250.00` ends the search: the label above it belongs to that number, not to 587.27.
+        val second = AmountParser.candidates(listOf("จำนวน", "250.00", "587.27"))
+            .firstOrNull { it.lineIndex == 2 }
+        assertEquals(false, second?.hasLabel)
+    }
+
+    @Test
+    fun `a misread baht is still a currency marker`() {
+        val main = AmountParser.pickMain(AmountParser.candidates(listOf("587.27 ung")))
+        assertEquals(58727L, main?.satang)
+        assertEquals(true, main?.hasCurrency)
+    }
+
+    @Test
+    fun `a word that merely contains un is not a currency`() {
+        // `Sunday`/`University` must not make a bare number look like money.
+        assertEquals(false, AmountParser.hasCurrencyMarker("Sunday Market 250"))
+        assertEquals(false, AmountParser.hasCurrencyMarker("Bangkok University"))
+        assertEquals(true, AmountParser.hasCurrencyMarker("587.27 ung"))
+    }
+
+    @Test
+    fun `a per-scheme amount label is recognised`() {
+        // เป๋าตัง prints `ค่าสินค้า` above the goods value.
+        val main = AmountParser.pickMain(AmountParser.candidates(listOf("ค่าสินค้า 105.00")))
+        assertEquals(10500L, main?.satang)
+        assertEquals(true, main?.hasLabel)
+    }
 }

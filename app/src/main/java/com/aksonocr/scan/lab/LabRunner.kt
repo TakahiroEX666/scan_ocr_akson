@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.Build
 import com.aksonocr.scan.data.OcrRepository
+import com.aksonocr.scan.data.OwnerStore
 import com.aksonocr.scan.data.model.ModelRepository
 import com.aksonocr.scan.domain.ScanMode
 import com.aksonocr.scan.pipeline.Decision
@@ -119,6 +120,7 @@ class LabRunner(
                 viewAspect = 0f,
                 readQr = true,
                 fallbackDateIso = fileDate,
+                ownerNames = OwnerStore(context).names(),
             )
         } catch (error: Exception) {
             return CaseScore(

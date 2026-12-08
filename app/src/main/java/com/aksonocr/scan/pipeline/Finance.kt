@@ -49,6 +49,8 @@ enum class ReasonCode {
     QR_PROMPTPAY_REJECTED,
     QR_UNRECOGNISED,
     QR_NOT_SLIP,
+    /** The QR's bank code is not in [Banks]; the slip still parses, it just cannot be named. */
+    UNKNOWN_BANK_CODE,
     DOC_TYPE_UNKNOWN,
     AMOUNT_FOUND,
     AMOUNT_FROM_QR,
@@ -153,6 +155,13 @@ data class RecordDraft(
      * asking — [SafetyGate] still refuses when the line is shaky or another number competes.
      */
     val amountStructurallyAnchored: Boolean = false,
+
+    /**
+     * Why the extractor believes what it believes, one short line per decision. It is stored with
+     * the record so a failing slip from a bank we have never seen can be diagnosed from the lab
+     * JSON alone — no second round trip.
+     */
+    val diagnostics: List<String> = emptyList(),
     val dateIso: TextField = TextField.EMPTY,
     val timeText: TextField = TextField.EMPTY,
     val payee: TextField = TextField.EMPTY,

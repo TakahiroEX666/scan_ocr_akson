@@ -106,6 +106,8 @@ class SlipPipelineTest {
         assertEquals("2914", record.accountLast4.value)
         assertEquals("MAKE0000000000000001", record.ref.value)
         assertFalse(run.unsafeAutoOk)
+        // The QR named the bank, so the run says which bank it was.
+        assertTrue(run.notes.any { it.startsWith("bank=004 KBANK") })
     }
 
     @Test
@@ -141,6 +143,47 @@ class SlipPipelineTest {
         // The number is still read; it is simply not trusted enough to import on its own.
         assertEquals(58727L, decided.record.amount.satang)
         assertFalse(run.unsafeAutoOk)
+    }
+
+    @Test
+    fun `a slip to the person's own name is a self transfer`() {
+        // The third real slip paid into a name that is the person's own: without owner names it
+        // would be filed as spending and double that month's expenses.
+        val page = makeSlip(withAmountLabel = true).copy(
+            lines = makeSlip(withAmountLabel = true).lines.map { line ->
+                if (line.text.startsWith("2C2P")) {
+                    line.copy(
+                        text = "วิโรจน์ เฟื่องสินธ์",
+                        normalized = ThaiText.normalize("วิโรจน์ เฟื่องสินธ์"),
+                    )
+                } else {
+                    line
+                }
+            },
+        )
+        val run = FinancePipeline.analyze(
+            page,
+            todayIso = TODAY,
+            ownerNames = listOf("นายวิโรจน์ เฟื่องสินธ์"),
+        )
+
+        val decided = run.records.first()
+        assertEquals(RecordKind.SELF_TRANSFER, decided.record.kind)
+        assertTrue(decided.reasons.contains(ReasonCode.SELF_TRANSFER_SUSPECTED))
+    }
+
+    @Test
+    fun `the run explains itself for a bank we have never seen`() {
+        val run = FinancePipeline.analyze(makeSlip(withAmountLabel = false), todayIso = TODAY)
+        val diagnostics = run.records.first().record.diagnostics
+
+        assertTrue(diagnostics.any { it.startsWith("amount=") })
+        assertTrue(diagnostics.any { it.startsWith("amountEvidence=") })
+        assertTrue(diagnostics.any { it.startsWith("cand=") })
+        assertTrue(diagnostics.any { it.startsWith("date=") })
+        assertTrue(diagnostics.any { it.startsWith("senderLine=") })
+        // The lab export shows the notes, so the same reasoning travels with the result.
+        assertTrue(run.notes.any { it.startsWith("cand=") })
     }
 
     @Test

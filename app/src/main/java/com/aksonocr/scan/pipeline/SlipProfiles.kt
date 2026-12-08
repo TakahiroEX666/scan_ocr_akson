@@ -30,7 +30,7 @@ object SlipProfiles {
         SlipProfile(
             id = "kbank_kplus",
             displayName = "K PLUS",
-            anchors = listOf("k plus", "kplus", "kbank", "เคแบงก์", "kasikorn"),
+            anchors = listOf("k plus", "kplus", "k+", "kbank", "เคแบงก์", "กสิกรไทย", "เคพลัส", "kasikorn"),
             botCodes = listOf("004"),
             alwaysPrintsQr = true,
         ),
@@ -51,14 +51,14 @@ object SlipProfiles {
         SlipProfile(
             id = "ktb_next",
             displayName = "Krungthai NEXT",
-            anchors = listOf("krungthai", "ktb", "กรุงไทย", "next"),
+            anchors = listOf("krungthai", "ktb", "กรุงไทย", "next", "จ่ายบิล", "เติมเงิน"),
             botCodes = listOf("006"),
             alwaysPrintsQr = true,
         ),
         SlipProfile(
             id = "ttb",
             displayName = "ttb touch",
-            anchors = listOf("ttb", "ทีทีบี", "ทหารไทยธนชาต"),
+            anchors = listOf("ttb", "ทีทีบี", "ทหารไทยธนชาต", "ไทยธนชาต"),
             botCodes = listOf("011"),
             alwaysPrintsQr = true,
         ),
@@ -79,7 +79,7 @@ object SlipProfiles {
         SlipProfile(
             id = "gsb_mymo",
             displayName = "MyMo (GSB)",
-            anchors = listOf("mymo", "ออมสิน", "gsb", "government savings"),
+            anchors = listOf("mymo", "ออมสิน", "gsb", "by gsb", "government savings", "รายการชำระบิลสำเร็จ"),
             botCodes = listOf("030"),
             alwaysPrintsQr = true,
         ),
@@ -89,6 +89,13 @@ object SlipProfiles {
             anchors = listOf("baac", "ธ.ก.ส", "ธกส", "เพื่อการเกษตร"),
             botCodes = listOf("034"),
             alwaysPrintsQr = true,
+        ),
+        SlipProfile(
+            id = "paotang",
+            displayName = "เป๋าตัง",
+            // The app name comes back misspelled often, so the scheme's own wording is used too.
+            anchors = listOf("เป๋าตัง", "เป้าตัง", "เป๊าตัง", "จำนวนเงินที่ชำระ", "สิทธิไทยช่วยไทย"),
+            amountLabels = listOf("จำนวนเงินที่ชำระ", "ค่าสินค้า"),
         ),
         SlipProfile(
             id = "truemoney",
@@ -101,24 +108,37 @@ object SlipProfiles {
     /**
      * The best profile for a page.
      *
-     * The QR's bank code is trusted first (it is machine read); otherwise the anchors in the
-     * first six lines are scored, because a footer can name a different bank than the app that
-     * printed the slip.
+     * The QR's bank code is trusted first (it is machine read). Several apps can share one code
+     * (004 is both K PLUS and make by KBank), so when more than one matches, the anchors printed on
+     * the slip decide. Without a usable code, the anchors in the first six lines decide — the
+     * header, because a footer can name a different bank than the app that printed the slip.
      */
     fun match(lines: List<String>, qr: SlipQrPayload?): SlipProfile? {
-        qr?.bankCode?.let { code ->
-            ALL.firstOrNull { it.botCodes.contains(code) }?.let { return it }
-        }
         val header = lines.take(6).map { ThaiText.fold(it) }.filter { it.isNotEmpty() }
+
+        qr?.bankCode?.let { code ->
+            val byCode = ALL.filter { it.botCodes.contains(code) }
+            if (byCode.size == 1) return byCode.first()
+            if (byCode.size > 1) {
+                return bestByAnchors(byCode, header) ?: byCode.first()
+            }
+        }
         if (header.isEmpty()) return null
+        return bestByAnchors(ALL, header)
+    }
+
+    private fun bestByAnchors(
+        profiles: List<SlipProfile>,
+        foldedHeader: List<String>,
+    ): SlipProfile? {
         var best: SlipProfile? = null
         var bestScore = 0
-        for (profile in ALL) {
+        for (profile in profiles) {
             var score = 0
             for (anchor in profile.anchors) {
                 val foldedAnchor = ThaiText.fold(anchor)
                 if (foldedAnchor.isEmpty()) continue
-                if (header.any { it.contains(foldedAnchor) }) score++
+                if (foldedHeader.any { it.contains(foldedAnchor) }) score++
             }
             if (score > bestScore) {
                 bestScore = score

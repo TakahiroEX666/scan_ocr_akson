@@ -17,8 +17,9 @@ object AmountParser {
 
     /** Labels that mean "this is the transfer/payment amount". */
     val AMOUNT_LABELS: List<String> = listOf(
-        "จำนวนเงิน", "จำนวน", "ยอดโอน", "ยอดเงิน", "ยอดชำระ", "ยอดรวม", "รวมทั้งสิ้น",
-        "ยอดสุทธิ", "สุทธิ", "amount", "transfer amount", "total", "grand total", "net total",
+        "จำนวนเงิน", "จำนวน", "ยอดโอน", "ยอดเงิน", "ยอดชำระ", "ยอดใช้จ่าย", "จำนวนเงินที่ชำระ",
+        "ค่าสินค้า", "ยอดรวม", "รวมทั้งสิ้น", "ยอดสุทธิ", "สุทธิ", "amount", "transfer amount",
+        "total", "grand total", "net total",
     )
 
     /** Labels of lines that must never be the main amount. */
@@ -28,8 +29,17 @@ object AmountParser {
         "เลขที่", "หมายเลข", "reference", "transaction id",
     )
 
-    /** Currency markers, including the two ways ML Kit Latin misreads `บาท`. */
-    val CURRENCY_MARKERS: List<String> = listOf("บาท", "thb", "baht", "฿", "un", "unn")
+    /** Currency markers, including the ways ML Kit Latin misreads `บาท` (`un`, `unn`, `und`, `ung`). */
+    val CURRENCY_MARKERS: List<String> = listOf("บาท", "thb", "baht", "฿", "un", "unn", "und", "ung")
+
+    /** Thai words and symbols that always mean baht. */
+    private val CURRENCY_WORDS: List<String> = listOf("บาท", "thb", "baht")
+
+    /**
+     * The Latin misreads are matched as whole words: `un` inside `Sunday` or `University` is a name,
+     * not a currency, and treating it as one would inflate the amount's confidence.
+     */
+    private val CURRENCY_MISREAD = Regex("""(?i)\b(un|unn|und|ung)\b""")
 
     /**
      * `1,234.50` / `3.981.11` (OCR comma/period confusion) / `1250` / `1,250`.
@@ -42,6 +52,9 @@ object AmountParser {
     )
 
     private val TIME_LIKE = Regex("""\d{1,2}:\d{2}""")
+
+    /** How many lines above a value its label may sit. */
+    private const val LABEL_LOOKBACK = 2
 
     /** One number found on a line, with the evidence that came with it. */
     data class Candidate(
@@ -60,7 +73,12 @@ object AmountParser {
     }
 
     /** All plausible amounts on the page, in reading order. */
-    fun candidates(lines: List<String>): List<Candidate> {
+    fun candidates(
+        lines: List<String>,
+        /** Extra amount labels from a bank profile (empty for the generic rules). */
+        extraLabels: List<String> = emptyList(),
+    ): List<Candidate> {
+        val labels = if (extraLabels.isEmpty()) AMOUNT_LABELS else AMOUNT_LABELS + extraLabels
         val out = ArrayList<Candidate>()
         val normalized = lines.map { ThaiText.normalize(it) }
         for (index in normalized.indices) {
@@ -69,17 +87,17 @@ object AmountParser {
             if (EXCLUDED_LABELS.any { ThaiText.containsFolded(line, it) }) continue
 
             val folded = ThaiText.fold(line)
-            val labelOnLine = AMOUNT_LABELS.any { label ->
+            val labelOnLine = labels.any { label ->
                 val foldedLabel = ThaiText.fold(label)
                 foldedLabel.isNotEmpty() && folded.contains(foldedLabel)
             }
             // A slip may print the label on its own line with the value underneath
             // (`จำนวน` / `587.27 บาท`, which is how make by KBank and K PLUS print it).
-            val labelAbove = !labelOnLine && index > 0 && labelLineAbove(normalized[index - 1])
+            // Two lines are checked because a slip can put an empty or decorative line between.
+            val labelAbove = !labelOnLine && hasLabelAbove(normalized, index, labels)
             val hasLabel = labelOnLine || labelAbove
 
-            val hasCurrency = CURRENCY_MARKERS.any { ThaiText.containsFolded(line, it) } ||
-                line.contains('฿')
+            val hasCurrency = hasCurrencyMarker(line)
             // A time such as `19.51 น.` is not an amount: mask it before scanning.
             val masked = TIME_LIKE.replace(line, "  ")
                 .replace(Regex("""\d{1,2}[.]\d{2}\s*น\.?"""), "  ")
@@ -112,15 +130,34 @@ object AmountParser {
         return out
     }
 
+    /** True when the line carries a baht word, symbol, or a whole-word Latin misread of it. */
+    fun hasCurrencyMarker(line: String): Boolean {
+        if (line.contains('฿')) return true
+        if (CURRENCY_WORDS.any { ThaiText.containsFolded(line, it) }) return true
+        return CURRENCY_MISREAD.containsMatchIn(line)
+    }
+
     /**
-     * True when a line is a label with no number of its own: `จำนวน`, `จำนวนเงิน`,
-     * `จำนวนเงิน (บาท)`. A balance or a fee line is not an amount label.
+     * True when one of the two lines above is a label with no number of its own:
+     * `จำนวน`, `จำนวนเงิน`, `ค่าสินค้า`. A balance or a fee line is not an amount label.
      */
-    private fun labelLineAbove(previousLine: String): Boolean {
+    private fun hasLabelAbove(lines: List<String>, index: Int, labels: List<String>): Boolean {
+        for (step in 1..LABEL_LOOKBACK) {
+            val previous = lines.getOrNull(index - step) ?: return false
+            if (previous.isEmpty()) continue
+            if (labelLineAbove(previous, labels)) return true
+            // A line that carries a number of its own ends the search: the label above it belongs
+            // to that number, not to the one below.
+            if (ThaiText.digitsOnly(previous).isNotEmpty()) return false
+        }
+        return false
+    }
+
+    private fun labelLineAbove(previousLine: String, labels: List<String>): Boolean {
         if (previousLine.isEmpty()) return false
         if (ThaiText.digitsOnly(previousLine).isNotEmpty()) return false
         if (EXCLUDED_LABELS.any { ThaiText.containsFolded(previousLine, it) }) return false
-        return AMOUNT_LABELS.any { ThaiText.containsFolded(previousLine, it) }
+        return labels.any { ThaiText.containsFolded(previousLine, it) }
     }
 
     /**

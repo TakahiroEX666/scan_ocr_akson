@@ -34,7 +34,7 @@ object RecordExtractor {
         /** Used only when the slip's own date cannot be read (`FieldSource.FILE_DATE`). */
         fallbackDateIso: String? = null,
     ): RecordDraft {
-        val amounts = AmountParser.candidates(lines)
+        val amounts = AmountParser.candidates(lines, profile?.amountLabels.orEmpty())
         val main = AmountParser.pickMain(amounts)
         val anchored = main != null &&
             isStructurallyAnchored(page, lines, lineConfidences, main, amounts)
@@ -92,6 +92,43 @@ object RecordExtractor {
             else -> findRef(lines)
         }
 
+        // One line per decision, stored with the record: a failing slip from a bank we have never
+        // seen can then be diagnosed from the lab JSON without a second round trip.
+        val diagnostics = buildList {
+            add(
+                "amount=" + (amount.format() ?: "none") +
+                    " conf=" + (amount.provenance?.confidence ?: 0f) +
+                    " score=" + (main?.score ?: 0) +
+                    " label=" + (main?.hasLabel ?: false) +
+                    " currency=" + (main?.hasCurrency ?: false) +
+                    " decimals=" + (main?.hasDecimals ?: false) +
+                    " line=" + (main?.lineIndex ?: -1),
+            )
+            add(
+                "amountEvidence=" + when {
+                    confirmed -> "confirmed"
+                    anchored -> "structural"
+                    else -> "none"
+                },
+            )
+            amounts.sortedByDescending { it.score }.take(3).forEach { candidate ->
+                add(
+                    "cand=" + Money.format(candidate.satang) +
+                        " score=" + candidate.score +
+                        " line=" + candidate.lineIndex,
+                )
+            }
+            add(
+                "date=" + (dateIso.value ?: "none") +
+                    " from=" + (dateIso.provenance?.source?.name ?: "none"),
+            )
+            add(
+                "senderLine=" + (parties.sender.provenance?.lineIndex ?: -1) +
+                    " receiverLine=" + (parties.receiver.provenance?.lineIndex ?: -1) +
+                    " maskLine=" + (parties.accountLast4.provenance?.lineIndex ?: -1),
+            )
+        }
+
         val isMerchantQr = !parties.merchantName.isEmpty
         val direction = DirectionClassifier.classify(
             text = lines.joinToString("\n"),
@@ -118,6 +155,7 @@ object RecordExtractor {
             memo = findMemo(lines),
             accountLast4 = parties.accountLast4,
             directionEvidence = direction.evidence + profile?.let { listOf("profile:${it.id}") }.orEmpty(),
+            diagnostics = diagnostics,
         )
     }
 

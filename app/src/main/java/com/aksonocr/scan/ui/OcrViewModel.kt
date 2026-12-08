@@ -9,6 +9,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.aksonocr.scan.R
 import com.aksonocr.scan.data.OcrRepository
+import com.aksonocr.scan.data.OwnerStore
 import com.aksonocr.scan.data.model.ModelRepository
 import com.aksonocr.scan.domain.OcrResult
 import com.aksonocr.scan.domain.ScanMode
@@ -49,6 +50,7 @@ class OcrViewModel(application: Application) : AndroidViewModel(application) {
 
     private val modelRepository = ModelRepository(application)
     private val ocrRepository = OcrRepository(modelRepository)
+    private val ownerStore = OwnerStore(application)
 
     private val _cameraState = MutableStateFlow(CameraUiState())
     val cameraState: StateFlow<CameraUiState> = _cameraState.asStateFlow()
@@ -289,6 +291,7 @@ class OcrViewModel(application: Application) : AndroidViewModel(application) {
                     viewAspect = previewAspect,
                     // A live hint never pays for a QR scan or a finance parse.
                     readQr = false,
+                    ownerNames = ownerStore.names(),
                 )
                 handleRealtimeResult(result)
             } catch (cancelled: CancellationException) {
@@ -380,7 +383,12 @@ class OcrViewModel(application: Application) : AndroidViewModel(application) {
         _cameraState.update { it.copy(statusText = getString(R.string.status_reading)) }
         try {
             // Stills get the extra 180° check: cheap enough for a single image.
-            val result = ocrRepository.recognize(bitmap, mode, upsideDownCheck = true)
+            val result = ocrRepository.recognize(
+                bitmap = bitmap,
+                mode = mode,
+                upsideDownCheck = true,
+                ownerNames = ownerStore.names(),
+            )
             publishResult(result)
         } catch (cancelled: CancellationException) {
             throw cancelled

@@ -73,7 +73,9 @@ object PartyExtractor {
         }
 
         val (firstIndex, firstLast4) = masked.first()
-        val positionalSender = (firstIndex - 1 downTo maxOf(0, firstIndex - 4))
+        // Two lines only: the name sits directly above the account. Walking further up starts
+        // picking up the app's logo (`QKe`, `by KBank`), which then becomes a payee in the ledger.
+        val positionalSender = (firstIndex - 1 downTo maxOf(0, firstIndex - 2))
             .firstNotNullOfOrNull { index -> cleanedName(lines[index], index) }
 
         val positionalReceiver = if (masked.size >= 2) {
@@ -105,6 +107,21 @@ object PartyExtractor {
             } ?: TextField.EMPTY,
             merchantName = merchant,
         )
+    }
+
+    /** Short Latin logo tokens (`QKe`) are never names. */
+    private const val LOGO_MAX_LENGTH = 4
+
+    /**
+     * A short Latin token with no space is the app's logo, not a person: `QKe` (make), `oy`, `K+`.
+     * Real names in this pipeline are Thai, or longer / multi-word Latin ones.
+     */
+    private fun isLogoNoise(text: String): Boolean {
+        if (ThaiText.hasThai(text)) return false
+        val trimmed = text.trim()
+        if (trimmed.isEmpty() || trimmed.contains(' ')) return false
+        if (trimmed.length > LOGO_MAX_LENGTH) return false
+        return trimmed.any { it.isUpperCase() } && trimmed.any { it.isLowerCase() }
     }
 
     /** The shop inside `PRODUCT (shop name)`, if the page prints one. */
@@ -161,6 +178,7 @@ object PartyExtractor {
     fun cleanedName(line: String, lineIndex: Int): TextField? {
         val normalized = ThaiText.normalize(line)
         if (normalized.isEmpty()) return null
+        if (isLogoNoise(normalized)) return null
         if (MASKED_ACCOUNT.containsMatchIn(normalized)) return null
         if (PHONE.containsMatchIn(normalized)) return null
         if (ThaiText.hasNoLetters(normalized)) return null

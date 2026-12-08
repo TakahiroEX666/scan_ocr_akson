@@ -13,15 +13,20 @@ import com.aksonocr.scan.domain.LineBox
 import com.aksonocr.scan.domain.OcrResult
 import com.aksonocr.scan.domain.RecognizedLine
 import com.aksonocr.scan.domain.ScanMode
+import com.aksonocr.scan.pipeline.AdviceRequest
 import com.aksonocr.scan.pipeline.BoxArtifact
+import com.aksonocr.scan.pipeline.ConfidenceAdvisor
 import com.aksonocr.scan.pipeline.ENGINE_AKSON_THAI
 import com.aksonocr.scan.pipeline.EngineVersions
 import com.aksonocr.scan.pipeline.FinancePipeline
 import com.aksonocr.scan.pipeline.LineArtifact
+import com.aksonocr.scan.pipeline.NoopAdvisor
 import com.aksonocr.scan.pipeline.PIPELINE_VERSION
 import com.aksonocr.scan.pipeline.PageArtifact
+import com.aksonocr.scan.pipeline.RunRecord
 import com.aksonocr.scan.pipeline.StageError
 import com.aksonocr.scan.pipeline.ThaiText
+import com.aksonocr.scan.pipeline.withAdvice
 import com.aksonocr.scan.util.BitmapUtils
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineName
@@ -111,6 +116,10 @@ class OcrRepository(
         readQr: Boolean = true,
         /** Date to fall back on when the slip's own date cannot be read (the file's date). */
         fallbackDateIso: String? = null,
+        /** The person's own names, for self-transfer detection (see `OwnerStore`). */
+        ownerNames: List<String> = emptyList(),
+        /** Optional second opinion before a record is auto-imported (`pipeline/Advice.kt`). */
+        advisor: ConfidenceAdvisor = NoopAdvisor,
     ): OcrResult = withContext(Dispatchers.Default + CoroutineName("ocr-pipeline")) {
         releaseDeferredRecycle()
 
@@ -285,12 +294,12 @@ class OcrRepository(
         )
 
         // Parsing is pure and cheap, but only the still path pays for it.
-        val run = if (readQr) {
+        val analyzed = if (readQr) {
             runCatching {
                 FinancePipeline.analyze(
                     page = page,
                     todayIso = todayIso(),
-                    ownerNames = emptyList(),
+                    ownerNames = ownerNames,
                     createdAtEpochMs = System.currentTimeMillis(),
                     // A slip's date we could not read still needs something in the record; the
                     // pipeline marks it FILE_DATE so the gate keeps it as a draft.
@@ -300,6 +309,7 @@ class OcrRepository(
         } else {
             null
         }
+        val run = analyzed?.let { adviseRun(it, advisor) }
 
         Log.d(
             TAG,
@@ -554,6 +564,23 @@ class OcrRepository(
         if (!closeRequested) return
         runCatching { detector.close() }
             .onFailure { Log.w(TAG, "ปิด ML Kit detector ไม่สำเร็จ", it) }
+    }
+
+    /**
+     * Gives the optional advisor a look at a finished run.
+     *
+     * The advisor may only hold records back (`pipeline/Advice.kt`), so a quiet, broken or
+     * over-eager advisor can never create money — the worst it can do is ask a human.
+     */
+    private suspend fun adviseRun(run: RunRecord, advisor: ConfidenceAdvisor): RunRecord {
+        val request = AdviceRequest(
+            docType = run.docType,
+            lines = run.page.normalizedLines,
+            records = run.records.map { it.record },
+            reasons = run.reasons,
+        )
+        val advice = runCatching { advisor.advise(request) }.getOrNull() ?: return run
+        return run.withAdvice(advice)
     }
 
     private fun engineVersionText(): String =

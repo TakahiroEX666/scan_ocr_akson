@@ -25,8 +25,15 @@ data class SlipQrPayload(
     val transRef: String = "",
     /** `yyyy-MM-dd` from the QR (TrueMoney only). */
     val dateIso: String? = null,
+    /** TrueMoney event type (tag 02), e.g. `P2P`. */
+    val eventType: String? = null,
     /** Whether the tag-91 CRC matched the payload. */
     val crcValid: Boolean = false,
+    /**
+     * Everything odd that was noticed while parsing, kept instead of thrown away:
+     * `crc-short:ABC`, `crc-missing`, `unknown-bank:999`, `country:XX`.
+     */
+    val warnings: List<String> = emptyList(),
 )
 
 /** Result of [SlipQr.parse]. Rejections carry the reason so the UI can explain itself. */
@@ -64,12 +71,22 @@ object SlipQr {
         val root = top.firstOrNull { it.tag == "00" }
             ?: return QrParse.Rejected(ReasonCode.QR_UNRECOGNISED, "no root tag 00")
 
-        // A PromptPay payment QR is `00 = 01` with a tag 63 CRC. It is not proof of a transfer.
-        if (root.value == "01" && top.any { it.tag == "63" }) {
+        // A PromptPay *payment* QR is `00 = 01` with merchant account information (tag 29 or 30)
+        // and a tag 63 CRC. It identifies a payee, not a completed transfer.
+        val hasMerchantAccountInfo = top.any { it.tag == "29" || it.tag == "30" }
+        if (root.value == "01" && (hasMerchantAccountInfo || top.any { it.tag == "63" })) {
             return QrParse.Rejected(ReasonCode.QR_PROMPTPAY_REJECTED, "PromptPay payment QR")
         }
 
-        val crcValid = top.firstOrNull { it.tag == "91" }?.let { crcMatches(trimmed, it) } ?: false
+        val warnings = ArrayList<String>()
+        val crcTlv = top.firstOrNull { it.tag == "91" }
+        if (crcTlv == null) {
+            warnings += "crc-missing"
+        } else if (crcTlv.value.length in 1..3) {
+            // Some bank apps print the CRC without its leading zeros.
+            warnings += "crc-short:${crcTlv.value}"
+        }
+        val crcValid = crcTlv?.let { crcMatches(trimmed, it) } ?: false
 
         val inner = parseTlv(root.value)
             ?: return QrParse.Rejected(ReasonCode.QR_UNRECOGNISED, "inner payload is not TLV")
@@ -83,6 +100,8 @@ object SlipQr {
                 ?: return QrParse.Rejected(ReasonCode.QR_UNRECOGNISED, "BOT QR without bank code")
             val reference = field("02")
                 ?: return QrParse.Rejected(ReasonCode.QR_UNRECOGNISED, "BOT QR without reference")
+            if (Banks.byCode(bank) == null) warnings += "unknown-bank:$bank"
+            field("51")?.let { country -> if (country.uppercase() != "TH") warnings += "country:$country" }
             return QrParse.Parsed(
                 SlipQrPayload(
                     kind = QrKind.BOT_SLIP_VERIFY,
@@ -90,6 +109,7 @@ object SlipQr {
                     transRef = reference,
                     dateIso = null,
                     crcValid = crcValid,
+                    warnings = warnings,
                 ),
             )
         }
@@ -103,7 +123,9 @@ object SlipQr {
                     bankCode = null,
                     transRef = transactionId,
                     dateIso = field("04")?.let(::ddmmyyyyToIso),
+                    eventType = field("02"),
                     crcValid = crcValid,
+                    warnings = warnings,
                 ),
             )
         }

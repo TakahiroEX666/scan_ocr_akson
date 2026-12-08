@@ -119,9 +119,23 @@ confidence 0.35) เพื่อให้ผู้ใช้มีอะไรใ
 - ไม่เขียนลงฐานข้อมูล (แอปเป็นคนตัดสินใจว่าจะเก็บ `RunRecord` ที่ไหน)
 - ไม่เดาหมวดหมู่/บัญชี (นั่นเป็น module ถัดไป)
 - ไม่เรียก cloud ใด ๆ (offline 100%, ไม่มี `INTERNET` ใน manifest)
-- ไม่แตะ `ownerNames` จากที่ไหน: ผู้เรียกส่งเข้ามา (`OcrRepository` ส่ง `emptyList()` ในตอนนี้)
 
-## 9. รูปแบบสลิปที่ทดสอบไว้แล้ว
+## 9. ownerNames (จำเป็น ไม่ใช่ของแถม)
+
+`FinancePipeline.analyze(ownerNames = …)` ใช้ตัดสินว่าเงินเข้าบัญชีของเจ้าของเองหรือไม่
+([RecordKind.SELF_TRANSFER]) — ถ้าไม่มีชื่อนี้ สลิปที่โอนเข้าบัญชีตัวเองจะถูกบันทึกเป็น
+**รายจ่าย** และทำให้ยอดใช้จ่ายของเดือนนั้น เบิ้ลเป็นสองเท่าโดยไม่มีใครรู้
+
+ตอนนี้เก็บใน `OwnerStore` (SharedPreferences) เพราะยังไม่มีหน้า Settings:
+
+- `OcrRepository.recognize(ownerNames = …)` ส่งต่อให้ pipeline
+- `OcrViewModel` อ่านจาก `OwnerStore` ทุกครั้งที่สแกน
+- **OCR Lab** มีช่องกรอก + ปุ่ม “Save owner names” สำหรับตั้งค่าระหว่างทดสอบ
+
+หลักการจับคู่: fold ชื่อ (ไม่สนช่องว่าง/เครื่องหมาย/วรรณยุกต์) แล้วเทียบแบบ substring
+ทั้งสองทาง และต้องยาว ≥ 4 ตัวอักษร เพื่อไม่ให้ชื่อสั้น ๆ จับคู่กันเอง
+
+## 10. รูปแบบสลิปที่ทดสอบไว้แล้ว
 
 `SlipPipelineTest` ล็อกเลย์เอาต์จริงของ **make by KBank** ไว้ (ข้อมูลสังเคราะห์):
 
@@ -145,7 +159,86 @@ XXX-X-XXXXXX3561-X
 
 | สถานการณ์ | ผลที่ต้องได้ |
 |---|---|
-| `จำนวน` หายไปทั้งบรรทัด (ML Kit ตก) | ยัง `AUTO_OK` แต่ reason เป็น `AMOUNT_STRUCTURAL` (ไม่ใช่ `AMOUNT_CONFIRMED`) |
-| ไม่มีทั้ง label และไม่มี amount slot | `DRAFT` + `AMOUNT_UNCONFIRMED` (อ่านยอดได้ แต่ไม่เชื่อ) |
+| `จำนวน` หายไปทั้งบรรทัด (ML Kit ตก) | `AUTO_OK` + `AMOUNT_STRUCTURAL` |
+| ไม่มีทั้ง label และไม่มี amount slot | `DRAFT` + `AMOUNT_UNCONFIRMED` |
 | วันที่ถูกอ่านเป็น `98 ธ.ค. 2569` | `DRAFT` + `DATE_FROM_FILE` (ถ้ามี fallback) หรือ `DATE_MISSING` |
 | วันที่ในสลิปเป็นอนาคต | `DRAFT` + `DATE_IN_FUTURE` |
+| ผู้รับคือชื่อของเจ้าของเอง | `SELF_TRANSFER` + `SELF_TRANSFER_SUSPECTED` |
+
+## 11. AI Agent API (Module ถัดไป) — contract ที่เตรียมไว้แล้ว
+
+`pipeline/Advice.kt` วางรอยต่อไว้โดยไม่เพิ่ม dependency ใด ๆ:
+
+```kotlin
+interface ConfidenceAdvisor {
+    suspend fun advise(request: AdviceRequest): Advice?
+}
+```
+
+- `AdviceRequest` ส่งเฉพาะ **ข้อความ** (docType, lines, records, reasons) — ไม่ส่งภาพ, ไม่ส่ง QR, ไม่ส่ง path
+  ⇒ ประกาศใน privacy policy ง่าย และลดข้อมูลส่วนตัวที่ออกนอกเครื่อง
+- `Advice` ตอบได้แค่ `CONFIRM` หรือ `REVIEW` เท่านั้น — **ห้ามเลื่อน DRAFT ขึ้นเป็น AUTO_OK**
+  และห้ามใสค่าใหม่ลง field ใด ๆ: advisor คือ “ตัวกรอง” ไม่ใช่ “แหล่งข้อมูลที่สอง”
+  ⇒ ถ้า API ภายนอกเพี้ยนหรือโกหก ความเสียหายสูงสุดคือ “ให้คนกดยืนยัน” ไม่ใช่เงินผิด
+- ต่อสายที่ `OcrRepository.recognize(advisor = …)`; ค่าเริ่มต้นคือ `NoopAdvisor` (พฤติกรรมเดิมเป๊ะ)
+
+จุดที่ advisor จะมีค่าที่สุด (ตามที่ทดสอบแล้ว): ใบเสร็จร้านสะดวกซื้อ ซึ่งลำดับแถวและฟิลด์ต้องตีความมาก
+
+## 12. เพิ่มธนาคารใหม่ (playbook)
+
+ทุก `RunRecord` พก `record.diagnostics` ติดไปด้วย (และถูกคัดลง `notes`) — 1 บรรทัดต่อ 1 การตัดสิน:
+
+```
+amount=140.00 conf=0.85 score=3 label=false currency=true decimals=true line=8
+amountEvidence=structural
+cand=140.00 score=3 line=8
+cand=10.00 score=0 line=6
+date=2026-12-08 from=THAI_OCR
+senderLine=-1 receiverLine=5 maskLine=7
+```
+
+ขั้นตอนเมื่อเจอสลิปค่ายใหม่ที่ผลผิด:
+
+1. วางภาพเป็นเคสใน Lab → **Run all**
+2. อ่าน `note:` ใน log (หรือ `record.diagnostics` ใน `lab-*.json`) แล้้วดูว่าขั้นใดผิด:
+   - `amount=… none` → ตัวเลขไม่ได้ถูกมองเห็นเลย (ปัญหา REC/preprocess)
+   - `amountEvidence=none` + `cand=` มีค่าถูก → ขาดหลักฐาน (ต้องเพิ่ม label ใน profile หรือปรับ anchor)
+   - `amountEvidence=structural` แต่ค่าผิด → ตำแหน่งถูกแต่ OCR อ่านหลักผิด → เคสนี้ต้องใช้ advisor/SMS/statement
+   - `date=none` + `date-like:` → รูปแบบวันที่ไม่รู้จัก
+   - `receiverLine=-1` → layout คู่สัญญาไม่ตรงกับ anchor
+3. ถ้า label เฉพาะค่ายนั้น (เช่น `ยอดใช้จ่าย`) → เพิ่มใน `SlipProfile.amountLabels` (ไม่ต้องแก้ parser)
+4. เพิ่มเคสใน `SlipPipelineTest` เป็น regression
+
+## 13. แหล่งอ้างอิงที่นำมาใช้ (credits)
+
+ข้อมูล (ไม่ใช่โค้ด) บางส่วนมาจากโปรเจกต์โอเพนซอร์ส — เก็บไว้เพื่อความโปร่งใส:
+
+| สิ่งที่ใช้ | ที่มา | สัญญาอนุญาต |
+|---|---|---|
+| ตารางรหัสธนาคาร BOT (`Banks.kt`) | `nuttakulsv/promptpay-slip-parser` (`docs/banks.md`, `src/banks.ts`) | MIT |
+| รูปแบบ TLV/CRC + การเติมศูนย์ CRC สั้น + การจับ PromptPay (tag 29/30) | โปรเจกต์เดียวกัน | MIT |
+| ตารางแก้คำเดือนที่ OCR อ่านเพี้ยน (`เน.ย.` / `เม.ข.`) และ `und/ung` (บาท) | `OCR-Bank-Slip` (`config/ocr_corrections.json`) | MIT |
+| แนวคิด template ROI และ label ต่อ scheme (`ค่าสินค้า`, `จำนวนเงินที่ชำระ`) | `Slip-Thai-Reader` (MIT ตามที่เจ้าของระบุ) + `OCR-Bank-Slip` YAML | MIT |
+
+สิ่งที่ **ไม่ได้** หยิบมา: ภาพสลิปใด ๆ, โค้ด parser ของเขา, การเรียก cloud VLM, การ verify ออนไลน์
+
+## 14. ใบเสร็จ (ยังไม่พร้อม — ตั้งใจ)
+
+`ReceiptExtractor` + `RowSegmenter` มีอยู่แล้วแต่ **ยังไม่ถูกทดสอบกับใบเสร็จจริง** และลำดับแถว/
+การรวมยอดต้องการการตีความมากกว่าสลิป (ซึ่งเป็นงานของ Text Classified + AI Agent ตามแผน)
+
+สิ่งที่ทำให้มันปลอดภัยในตอนนี้:
+
+- ยอดใบเสร็จต้องมาจาก `total`/`subtotal` และต้องกระทบ `subtotal + VAT − discount = total`
+  ถึงจะได้ `AMOUNT_CONFIRMED`
+- ถ้ายอดไม่กระทบ → `RECEIPT_TOTALS_MISMATCH` → `DRAFT`
+- ใบเสร็จจะไม่ถูกจัดเป็น `STATEMENT` หรือ `SLIP` เพื่อไม่ให้ปนกับเส้นทางที่ทดสอบแล้ว
+
+## 15. สวิตช์ที่ยังไม่มี (โดยตั้งใจ)
+
+`AMOUNT_STRUCTURAL` เป็นนโยบาย ไม่ใช่หลักประกันทางคณิตศาสตร์ ถ้าต้องการโหมดเข้ม
+(ทุกใบเป็น `DRAFT`) ให้ใส่ธงใน `SafetyGate` เช่น `allowStructuralAmount: Boolean` — ยังไม่ทำ
+เพราะต้องรอผลจากเคสจริงหลายค่ายก่อนตัดสินใจ (A/B)
+
+เช่นเดียวกัน: `Banks` รู้จัก 37 รหัส แต่ถ้าเจอรหัสใหม่ จะได้ warning `unknown-bank:xxx`
+ไม่ใช่ error — เพิ่มในตารางเมื่อเจอ

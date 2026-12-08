@@ -34,6 +34,10 @@ object FinancePipeline {
         val qr = (qrParse as? QrParse.Parsed)?.payload
         val classification = DocClassifier.classify(normalized, qrParse)
         val reasons = LinkedHashSet(classification.reasons)
+        // A bank code the table does not know is reported, not silently swallowed.
+        qr?.bankCode?.let { code ->
+            if (Banks.byCode(code) == null) reasons += ReasonCode.UNKNOWN_BANK_CODE
+        }
 
         if (normalized.lines.isEmpty()) {
             return RunRecord(
@@ -120,6 +124,9 @@ object FinancePipeline {
 
         val notes = buildList {
             addAll(buildNotes(normalized, classification))
+            addAll(bankNotes(qr))
+            // The extractor's own reasoning (amount evidence, candidates, provenance lines).
+            decided.firstOrNull()?.record?.diagnostics?.let { addAll(it) }
             // Why a date is missing (or guessed) matters more than the fact itself: show the lines
             // that look like one so the lab log has something to go on.
             val needsDateHelp = decided.none { !it.record.dateIso.isEmpty } ||
@@ -193,6 +200,16 @@ object FinancePipeline {
             if (page.upsideDown) add("read upside down (180°)")
             page.qrRaw?.let { add("qr=${it.take(24)}…") }
         }
+
+    /** `bank=004 KBANK ธนาคารกสิกรไทย` when the QR named a bank we know. */
+    private fun bankNotes(qr: SlipQrPayload?): List<String> {
+        val code = qr?.bankCode ?: return emptyList()
+        val described = Banks.describe(code) ?: return listOf("bank=??? ($code) — unknown BOT code")
+        val notes = ArrayList<String>()
+        notes += "bank=$described"
+        qr.warnings.forEach { notes += "qr-warning: $it" }
+        return notes
+    }
 
     /** Up to three lines that carry a digit and a separator, i.e. plausible date lines. */
     private fun dateHints(page: PageArtifact): List<String> = page.normalizedLines

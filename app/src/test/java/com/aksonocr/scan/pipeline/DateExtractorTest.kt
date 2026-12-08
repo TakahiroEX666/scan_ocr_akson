@@ -68,6 +68,18 @@ class DateExtractorTest {
     }
 
     @Test
+    fun `a month token OCR mangled is repaired`() {
+        // Real confusions: `เม.ย.` comes back as `เน.ย.` / `เม.ข.`.
+        assertEquals("2026-04-08", DateExtractor.extract(listOf("08 เน.ย. 2569"), "").firstOrNull()?.iso)
+        assertEquals("2026-04-08", DateExtractor.extract(listOf("08 เม.ข 2569"), "").firstOrNull()?.iso)
+    }
+
+    @Test
+    fun `an unknown month token is not guessed`() {
+        assertNull(DateExtractor.extract(listOf("08 กข 2569"), "").firstOrNull()?.iso)
+    }
+
+    @Test
     fun `a date split over two lines is joined`() {
         val hit = DateExtractor.extract(listOf("08", "ธ.ค. 2569 00:49"), "").firstOrNull()
         assertEquals("2026-12-08", hit?.iso)

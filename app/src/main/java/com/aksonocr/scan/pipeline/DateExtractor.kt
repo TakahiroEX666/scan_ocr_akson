@@ -25,6 +25,27 @@ object DateExtractor {
     private val TIME = Regex("""(?<!\d)(\d{1,2}):(\d{2})(?::\d{2})?(?!\d)""")
     private val TIME_WITH_MARKER = Regex("""(?<!\d)(\d{1,2})[.](\d{2})\s*(?:น\.?|u\.?)""")
 
+    /** `day` + Thai month token + `year`, with no assumption about dots or spaces. */
+    private val MONTH_TOKEN_DATE = Regex("""(\d{1,2})([ก-ฮ]{2,6})(\d{2,4})""")
+
+    /** Dotless Thai month abbreviations. */
+    private val MONTH_TOKENS = mapOf(
+        "มค" to 1, "กพ" to 2, "มีค" to 3, "เมย" to 4, "พค" to 5, "มิย" to 6,
+        "กค" to 7, "สค" to 8, "กย" to 9, "ตค" to 10, "พย" to 11, "ธค" to 12,
+    )
+
+    /**
+     * OCR confusions seen on real slips, applied to the dotless token only.
+     * (`เน.ย.` and `เมน.ย.` are how `เม.ย.` comes back from the recognizer.)
+     */
+    private val MONTH_FIXES = mapOf(
+        "เนย" to "เมย",
+        "เมนย" to "เมย",
+        "เมข" to "เมย",
+        "นย" to "มค",
+        "มคก" to "มค",
+    )
+
     /** Two-digit years from this value up are Buddhist era: `25yy` is 2007–2056 CE, while a
      * `20yy` slip would be 2050+ and does not exist yet. */
     private const val TWO_DIGIT_BE_FROM = 50
@@ -143,8 +164,27 @@ object DateExtractor {
         // OCR loses or moves the dot of a Thai month abbreviation (`ธ.ค.` -> `ธ.ค,` / `ธ ค`).
         // Retry on a copy that keeps only letters and digits, so the month token can match.
         val compact = line.filter { it.isLetterOrDigit() }
-        if (compact == line || compact.isEmpty()) return null
-        return ThaiDateParser.parse(compact)?.toIso()
+        if (compact.isEmpty()) return null
+        if (compact != line) ThaiDateParser.parse(compact)?.let { return it.toIso() }
+        return monthTokenDate(compact)
+    }
+
+    /**
+     * Last resort: find `day + month token + year` in a compacted line and map the token by hand.
+     *
+     * This bypasses the dot/space assumptions of a regex and lets [MONTH_FIXES] repair the token
+     * shapes that OCR actually produces (e.g. `เน.ย.` for `เม.ย.`).
+     */
+    private fun monthTokenDate(compact: String): String? {
+        for (match in MONTH_TOKEN_DATE.findAll(compact)) {
+            val day = match.groupValues[1].toIntOrNull() ?: continue
+            val rawToken = match.groupValues[2]
+            val token = MONTH_FIXES[rawToken] ?: rawToken
+            val month = MONTH_TOKENS[token] ?: continue
+            val year = ceYear(match.groupValues[3]) ?: continue
+            validDate(year, month, day)?.let { return it }
+        }
+        return null
     }
 
     private fun validDate(year: Int, month: Int, day: Int): String? {
