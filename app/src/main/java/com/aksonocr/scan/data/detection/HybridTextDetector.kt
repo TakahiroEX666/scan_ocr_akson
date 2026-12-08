@@ -37,16 +37,15 @@ class HybridTextDetector(
         mode: DetectMode,
     ): DetectionResult {
         val dbDetector = onnx
-        val effective = when {
-            dbDetector == null -> DetectMode.ML_KIT
-            mode == DetectMode.ML_KIT -> DetectMode.ML_KIT
-            else -> mode
+        // The null check has to be its own statement: a `when` branch does not smart cast the
+        // nullable for the branches that follow it.
+        if (dbDetector == null || mode == DetectMode.ML_KIT) {
+            lastMode = DetectMode.ML_KIT
+            return mlKit.detectLineBoxes(bitmap, maxLines)
         }
-        lastMode = effective
+        lastMode = mode
 
-        return when (effective) {
-            DetectMode.ML_KIT -> mlKit.detectLineBoxes(bitmap, maxLines)
-
+        return when (mode) {
             DetectMode.ONNX -> {
                 val primary = dbDetector.detect(bitmap, maxLines)
                 if (primary.boxes.isEmpty()) {
@@ -65,6 +64,9 @@ class HybridTextDetector(
                 val merged = merge(primary.boxes, secondary.boxes, maxLines)
                 DetectionResult(merged, primary.failure ?: secondary.failure)
             }
+
+            // Unreachable: ML Kit was handled above. Present so the `when` stays exhaustive.
+            DetectMode.ML_KIT -> mlKit.detectLineBoxes(bitmap, maxLines)
         }
     }
 
