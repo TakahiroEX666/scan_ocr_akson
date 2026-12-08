@@ -7,6 +7,7 @@ import ai.onnxruntime.TensorInfo
 import android.graphics.Bitmap
 import android.util.Log
 import com.aksonocr.scan.domain.LineBox
+import com.aksonocr.scan.pipeline.BoxSanity
 import com.aksonocr.scan.pipeline.DbDetPostProcessor
 import com.aksonocr.scan.pipeline.DetResize
 import java.io.Closeable
@@ -137,7 +138,7 @@ class OnnxDbTextDetector(
                             scaleY = bitmap.height.toFloat() / mapHeight.toFloat(),
                         ),
                     )
-                    val lines = boxes
+                    val mapped = boxes
                         .map { box ->
                             LineBox(
                                 left = box.left.coerceIn(0, bitmap.width),
@@ -147,6 +148,12 @@ class OnnxDbTextDetector(
                             )
                         }
                         .filter { it.width >= MIN_BOX_PIXELS && it.height >= MIN_BOX_PIXELS }
+                    // A probability map that is high everywhere collapses into one component that
+                    // covers the whole page. Keeping it is worse than finding nothing: it wins the
+                    // reading order and its huge padding swallows every ML Kit box in the hybrid
+                    // merge, so eleven readable lines became `NO_TEXT` and every slip was rejected.
+                    val sane = BoxSanity.filter(mapped, bitmap.width, bitmap.height)
+                    val lines = sane.boxes
                         .sortedWith(compareBy({ it.top }, { it.left }))
                         .take(maxLines)
                     DetectionResult(
@@ -156,6 +163,13 @@ class OnnxDbTextDetector(
                         // (and therefore a new build's detection parameters) really ran.
                         inputWidth = target.first,
                         inputHeight = target.second,
+                        diagnostics = mapStats(
+                            probability = probability,
+                            mapWidth = mapWidth,
+                            mapHeight = mapHeight,
+                            components = boxes.size,
+                            dropped = sane.dropped,
+                        ),
                     )
                 }
             }
@@ -163,6 +177,47 @@ class OnnxDbTextDetector(
             Log.w(TAG, "ONNX detection ล้มเหลว", error)
             DetectionResult(emptyList(), error.message ?: error.javaClass.simpleName)
         }
+    }
+
+    /**
+     * A one-line summary of the probability map, exported into the page's `errors`.
+     *
+     * The 12-case regression showed why this exists: `onnx=1` and a whole-page box told us the map
+     * was wrong, but not *how*. A constant map means the input or the model is wrong; a normal
+     * range with a whole-page box means the postprocess thresholds are wrong. Those are different
+     * fixes, and this string separates them.
+     */
+    private fun mapStats(
+        probability: FloatArray,
+        mapWidth: Int,
+        mapHeight: Int,
+        components: Int,
+        dropped: Int,
+    ): String {
+        if (probability.isEmpty()) return "map ว่าง components=$components"
+        var min = Float.MAX_VALUE
+        var max = -Float.MAX_VALUE
+        var sum = 0.0
+        for (value in probability) {
+            if (value < min) min = value
+            if (value > max) max = value
+            sum += value
+        }
+        val mean = (sum / probability.size).toFloat()
+        val above = probability.count { it >= threshold }
+        val share = above.toFloat() / probability.size.toFloat()
+        return String.format(
+            java.util.Locale.US,
+            "map %dx%d min=%.2f max=%.2f mean=%.2f above=%.0f%% components=%d dropped=%d",
+            mapWidth,
+            mapHeight,
+            min,
+            max,
+            mean,
+            share * 100f,
+            components,
+            dropped,
+        )
     }
 
     /**

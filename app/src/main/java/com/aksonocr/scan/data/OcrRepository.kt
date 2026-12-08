@@ -225,6 +225,11 @@ class OcrRepository(
         }
 
         val detectMs = SystemClock.elapsedRealtime() - detectionStarted
+        // The DB detector's own statistics, exported with the page: a wrong map and wrong thresholds
+        // look identical in the text, and only one of them is fixed by tuning.
+        if (detection.diagnostics.isNotBlank()) {
+            errors += StageError("det-map", detection.diagnostics)
+        }
         Log.d(
             TAG,
             "detect ${bitmap.width}x${bitmap.height} roi=$useRoi boxes=${boxes.size} flipped=$readUpsideDown",
@@ -240,12 +245,20 @@ class OcrRepository(
         val recognized = ArrayList<RecognizedLine>(linesToRead.size)
         val emptyBoxes = ArrayList<BoxArtifact>()
 
+        var skippedBoxes = 0
         for (box in linesToRead) {
-            if (box.height < MIN_DETECTED_LINE_HEIGHT || box.width < MIN_DETECTED_LINE_WIDTH) continue
+            if (box.height < MIN_DETECTED_LINE_HEIGHT || box.width < MIN_DETECTED_LINE_WIDTH) {
+                skippedBoxes++
+                continue
+            }
 
             // 25 % above / 20 % below keeps Thai tone marks inside the crop.
             val padded = box.paddedForRecognition(bitmap.width, bitmap.height)
-            val crop = BitmapUtils.crop(bitmap, padded) ?: continue
+            val crop = BitmapUtils.crop(bitmap, padded)
+            if (crop == null) {
+                skippedBoxes++
+                continue
+            }
             try {
                 // Resolved per line: if the model was re-imported mid-scan, the remaining lines
                 // simply use the new engine instead of failing on a closed session.
@@ -284,6 +297,13 @@ class OcrRepository(
             } finally {
                 crop.recycle()
             }
+        }
+        // A silent skip is how "12 boxes, 0 lines, 0 empty" happened — it must be visible.
+        if (skippedBoxes > 0) {
+            errors += StageError(
+                "recognize",
+                "ข้าม $skippedBoxes/${linesToRead.size} กล่อง (เล็กเกินหรือ crop ไม่ได้)",
+            )
         }
         val recognizeMs = SystemClock.elapsedRealtime() - recognizeStarted
 
@@ -404,6 +424,8 @@ class OcrRepository(
         /** The tensor size the DB detector fed the model (0 when it did not run). */
         val inputWidth: Int = 0,
         val inputHeight: Int = 0,
+        /** Probability-map statistics from the DB detector, empty when it did not run. */
+        val diagnostics: String = "",
     )
 
     /**
@@ -434,6 +456,7 @@ class OcrRepository(
                 // of the source-coordinate mapping.
                 inputWidth = result.inputWidth,
                 inputHeight = result.inputHeight,
+                diagnostics = result.diagnostics,
             )
         } finally {
             val remaining = activeDetections.decrementAndGet()

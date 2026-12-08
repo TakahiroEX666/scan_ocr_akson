@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.util.Log
 import com.aksonocr.scan.domain.LineBox
 import com.aksonocr.scan.pipeline.BoxMerge
+import com.aksonocr.scan.pipeline.BoxSanity
 import java.io.Closeable
 
 /**
@@ -60,6 +61,7 @@ class HybridTextDetector(
                         // Keep the size the DB detector used: it explains why it returned nothing.
                         inputWidth = primary.inputWidth,
                         inputHeight = primary.inputHeight,
+                        diagnostics = primary.diagnostics,
                     )
                 } else {
                     DetectionResult(
@@ -68,6 +70,7 @@ class HybridTextDetector(
                         onnxBoxes = primary.boxes.size,
                         inputWidth = primary.inputWidth,
                         inputHeight = primary.inputHeight,
+                        diagnostics = primary.diagnostics,
                     )
                 }
             }
@@ -75,7 +78,14 @@ class HybridTextDetector(
             DetectMode.HYBRID -> {
                 val primary = dbDetector.detect(bitmap, maxLines)
                 val secondary = mlKit.detectLineBoxes(bitmap, maxLines)
-                val merged = merge(primary.boxes, secondary.boxes, maxLines)
+                // Final guard: whatever an engine returned, a box covering the whole page is a
+                // detector failure and would swallow the other engine's boxes.
+                val sanitized = BoxSanity.filter(
+                    merge(primary.boxes, secondary.boxes, maxLines),
+                    bitmap.width,
+                    bitmap.height,
+                )
+                val merged = sanitized.boxes
                 DetectionResult(
                     boxes = merged,
                     failure = primary.failure ?: secondary.failure,
@@ -83,6 +93,7 @@ class HybridTextDetector(
                     mlkitBoxes = secondary.boxes.size,
                     inputWidth = primary.inputWidth,
                     inputHeight = primary.inputHeight,
+                    diagnostics = primary.diagnostics,
                 )
             }
 

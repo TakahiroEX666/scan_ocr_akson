@@ -30,6 +30,13 @@ data class DetectionResult(
      */
     val inputWidth: Int = 0,
     val inputHeight: Int = 0,
+    /**
+     * Free-text diagnostic from the detector (probability-map statistics, dropped boxes).
+     *
+     * Exported into the page's `errors` so a lab run answers "is the map wrong, or are the
+     * thresholds wrong?" without rebuilding a UI.
+     */
+    val diagnostics: String = "",
 )
 
 /**

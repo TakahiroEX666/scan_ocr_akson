@@ -133,9 +133,24 @@ Bitmap ──► buildDetectionInput (ROI/realtime, upscale ≤1600)
 ทุกเคส (ยังไม่มี `expect.lines[]`)
 
 ### D1 checklist (เทียบผลรันใหม่)
-
 1. `page.detInputWidth × detInputHeight` = **736×960** บนสลิป KBank/SCB (996 px กว้าง) — ถ้าเป็น 1024×1344 = build เก่า
 2. `page.onnxBoxes > 0` และ `page.mlkitBoxes > 0` ⇒ hybrid ทำงานทั้งคู่
 3. `detectedBoxes` เพิ่มจาก baseline (คาด +2…+5) และมีบรรทัดชื่อใน `page.lines` ของ 020159/020202
 4. `emptyBoxes` อาจเพิ่ม — ถ้าเพิ่ม ต้องดูว่าเป็นกล่องที่ REC อ่านไม่ออก ไม่ใช่กล่องขยะ
 5. `unsafeCount` ต้อง **0** และ `autoOkCount` ไม่ลดลง (คุณภาพต้องไม่แลกมากับ recall)
+
+### D1 ผลรันจริง (lab-20261209-034132) — **ล้มเหล่ว 11/12**
+
+หลักฐานจาก JSON: `onnx=1 mlkit=11` ทุกเคส, box เดียวครอบ **เต็มภาพ** `(0,0,992,1326)`,
+`lines=1` (ข้อความ `"น"` conf 0.11), `recognizeMs=32` — อีก 11 กล่องถูกข้ามเงียบ ๆ ⇒ `NO_TEXT` ⇒ REJECT
+
+**ข้อสรุป**: ONNX det **ไม่เคยให้กล่องที่ใช้ได้เลย** — ที่ 0.3/0.6 ได้ **0 กล่อง** (เลยดูเหมือน ML Kit ทำงาน)
+พอ 0.2/0.4 ได้ **1 กล่องเต็มหน้า** ซึ่งไปกิน ML Kit ทั้งหมด (regression)
+
+**แก้แล้ว (กันถาวร)**:
+- `pipeline/BoxSanity.kt` — ทิ้ง box ที่กินพื้นที่ ≥ 80% ของหน้า (ทั้งใน OnnxDbTextDetector และใน merge ของ hybrid)
+- `errors` มีบรรทัด `det-map: map WxH min=.. max=.. mean=.. above=..% components=.. dropped=..`
+  ⇒ รอบหน้าจะรู้ทันทีว่า map **คงที่** (ผิดที่ input/โมเดล) หรือ **ช่วงปกติ** (ผิดที่ threshold)
+- `errors` มีบรรทัด `recognize: ข้าม N/M กล่อง` — กันอาการ "12 boxes, 0 lines, 0 empty" กลับมาอีก
+
+**ค้าง**: หาสาเหตุที่ prob map ผิด (ถ้า min≈max ⇒ input tensor ไม่ตรงกับที่โมเดลต้องการ)
