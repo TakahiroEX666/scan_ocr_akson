@@ -581,12 +581,22 @@ class LabActivity : AppCompatActivity() {
         if (score.fields.isEmpty()) {
             return "ไม่มี expect.json → วัดผลไม่ได้ (ยังนับ unsafe)"
         }
+        val recall = score.lineRecall?.let { "   recall=" + String.format(Locale.US, "%.2f", it) }.orEmpty()
         return score.fields.joinToString("   ") { field ->
             "${field.field}=${field.actual ?: "—"}${if (field.match) " ✓" else " ✗"}"
-        }
+        } + recall
     }
 
-    private fun timingsLine(score: CaseScore): String = "total=${score.durationMs}ms  det=${score.detectMs}  rec=${score.recognizeMs}  qr=${score.qrMs}"
+    private fun timingsLine(score: CaseScore): String {
+        val page = score.run?.page
+        val boxes = if (page != null) {
+            "  boxes=" + page.detectedBoxes + " read=" + page.lines.size + " empty=" + page.emptyBoxes.size
+        } else {
+            ""
+        }
+        val detector = score.detector?.let { "  det=" + it }.orEmpty()
+        return "total=${score.durationMs}ms  det=${score.detectMs}  rec=${score.recognizeMs}  qr=${score.qrMs}$boxes$detector"
+    }
 
     private fun summaryLine(summary: LabSummary): String {
         val accuracy = summary.fieldAccuracy.entries.joinToString(" ") { (field, value) ->

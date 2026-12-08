@@ -12,10 +12,15 @@ captures/
 *.iml
 .DS_Store
 
-# Model weights are bundled in assets/akson_ocr/ (Apache-2.0, see docs/MODELS.md).
-# A build that commits the model must keep both files; everything else is still ignored.
+# Model weights are bundled in assets/akson_ocr/ (Apache-2.0, see docs/MODELS.md):
+#   rec.onnx          AksonOCR-Lite recognizer
+#   rec_charset.json  its vocabulary
+#   det.onnx          optional PP-OCRv6_tiny_det detector (assets are the default source)
+# Anything else that ends in .onnx/.tflite stays out of the repository.
 *.onnx
 !app/src/main/assets/akson_ocr/rec.onnx
+!app/src/main/assets/akson_ocr/det.onnx
+!app/src/main/assets/*.onnx
 *.tflite
 *.ort
 

@@ -45,6 +45,14 @@ adb pull /sdcard/Android/data/com.aksonocr.scan/files/ocrlab
     }
   ],
   "ocrText": "โอนเงินสำเร็จ …",
+  "lines": [
+    "ชำระเงินสำเร็จ",
+    "08 ธ.ค. 2569 22:15",
+    "วีโรจน์ เ",
+    "XXX-X-x2914-x",
+    "อาหารตามสั่งแม่น้อง",
+    "115.00 บาท"
+  ],
   "note": "KBank K PLUS, จอถ่าย"
 }
 ```
@@ -59,6 +67,9 @@ adb pull /sdcard/Android/data/com.aksonocr.scan/files/ocrlab
 - `amountSatang` เป็นสตางค์ (1 บาท = 100) — `125000` = 1,250.00 บาท
 - `payee` ใช้เทียบแบบ fold (ไม่สนช่องว่าง/เครื่องหมาย) และถือว่า match ที่ ≥ 80 % similarity
 - `decision` ใช้เมื่อต้องการล็อกพฤติกรรมของ safety gate ด้วย
+- **`lines[]`** = บรรทัดที่ **พิมพ์จริงบนภาพ** (พิมพ์ตามที่เห็น) → ใช้คำนวณ **line recall**
+  (`อ่านได้ / ที่พิมพ์`) ซึ่งเป็นตัวเลขที่บอกว่า detector/preprocess ดีขึ้นหรือไม่
+  ไม่ใส่ก็ไม่ผิด แต่จะไม่มีตัวเลข recall และ **ไม่มีทางวัดผลการเปลี่ยน detector ได้**
 
 ## 4. ปุ่มในหน้า Lab
 
@@ -70,7 +81,7 @@ adb pull /sdcard/Android/data/com.aksonocr.scan/files/ocrlab
 | **Import case / Accept golden / Export** | เพิ่มเคส / เขียน `expect.json` / เขียนผลรอบล่าสุด |
 | **Entities** | สร้าง `ocrlab/entities.json` (ถ้ายังไม่มี) แล้วบอกจำนวน — เป็น dataset ที่ใช้ติดคำอธิบาย |
 | **ช่อง “ชื่อเจ้าของ” + Save** | ตั้งชื่อเจ้าของ (คั่นด้วย `,`) — จำเป็นต่อการแยก “โอนตัวเอง” ออกจาก “รายจ่าย” (`PIPELINE.md §9`) |
-| **การ์ดเคส** | docType/profile + bank + decision (เขียว/เหลือง/แดง) · ทุกฟิลด์เป็น `ชื่อ=ค่าจริง ✓/✗` · reasons · timings · **บรรทัดคำอธิบายอัตโนมัติ** (`โอนให้พ่อ · 1,640.00 บาท · 2026-11-30  [name:พ่อ]`) |
+| **การ์ดเคส** | docType/profile + bank + decision (เขียว/เหลือง/แดง) · ทุกฟิลด์เป็น `ชื่อ=ค่าจริง ✓/✗` · **recall** · reasons · timings + **`boxes/read/empty` + `det`** · **บรรทัดคำอธิบายอัตโนมัติ** (`โอนให้พ่อ · 1,640.00 บาท · 2026-11-30  [name:พ่อ]`) |
 | **Boxes** | เปิดภาพ + **กล่อง OCR ทุกบรรทัด** ระบายสีตามบทบาท (ยอด/วันที่/ผู้รับ/ผู้โอน/บัญชี/อ้างอิง) + ตัวเลข confidence + รายละเอียด record |
 | **Run this** | รันเคสเดียว (ไม่ต้องรอทั้งชุด) |
 | **Expected** | แสดง `expect.json` ของเคสนั้นในบรรทัดสถานะ |
@@ -88,7 +99,7 @@ adb pull /sdcard/Android/data/com.aksonocr.scan/files/ocrlab
 | ฟ้าเขียว | ผู้โอน |
 | ส้ม | บัญชีที่ปิด (last4) |
 | เหลือง | เลขอ้างอิง |
-| ขาวจาง | บรรทัดที่ไม่ได้ใช้ |
+| **กล่องว่าง** | แดง | กล่องที่ detector จับได้ แต่อ่านไม่ออก — ใช้แยก “DET พลาด” กับ “REC อ่านไม่ออก” |
 
 ดูละเอียดกว่านั้นในแผงข้อความใต้ภาพ: `amount / source / conf / evidence`, `date/time`, `payee`, `sender`, `last4`, `kind`, reasons และ **diagnostics ทุกบรรทัด** พร้อมรายการ `lines[index] conf text` ที่ใช้ index เดียวกับกล่อง
 

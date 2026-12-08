@@ -7,6 +7,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.view.View
+import com.aksonocr.scan.pipeline.BoxArtifact
 import com.aksonocr.scan.pipeline.PageArtifact
 import com.aksonocr.scan.pipeline.RecordDraft
 import kotlin.math.min
@@ -23,11 +24,18 @@ class BoxDebugView(context: Context) : View(context) {
 
     private var bitmap: Bitmap? = null
     private var lines: List<BoxLine> = emptyList()
+    private var emptyBoxes: List<BoxArtifact> = emptyList()
 
     private val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 3f
+    }
+
+    /** Detected-but-empty boxes: thinner and red, so they read as "nothing here". */
+    private val emptyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 2f
     }
 
     /** One drawable line box, already resolved to a colour. */
@@ -44,6 +52,7 @@ class BoxDebugView(context: Context) : View(context) {
     fun setData(bitmap: Bitmap?, page: PageArtifact?, record: RecordDraft?) {
         this.bitmap = bitmap
         this.lines = buildLines(page, record)
+        this.emptyBoxes = page?.emptyBoxes.orEmpty()
         invalidate()
     }
 
@@ -73,6 +82,19 @@ class BoxDebugView(context: Context) : View(context) {
                 offsetX + line.right * scale,
                 offsetY + line.bottom * scale,
                 boxPaint,
+            )
+        }
+
+        // Boxes the detector returned but the recognizer could not read: drawn in red so a missing
+        // name shows up as "here, but unreadable" instead of "nowhere".
+        emptyPaint.color = COLOR_EMPTY
+        for (box in emptyBoxes) {
+            canvas.drawRect(
+                offsetX + box.left * scale,
+                offsetY + box.top * scale,
+                offsetX + box.right * scale,
+                offsetY + box.bottom * scale,
+                emptyPaint,
             )
         }
     }
@@ -121,6 +143,8 @@ class BoxDebugView(context: Context) : View(context) {
         const val COLOR_MASK = 0xFFFF9800.toInt()
         const val COLOR_REF = 0xFFFFEB3B.toInt()
         const val COLOR_OTHER = 0x88FFFFFF.toInt()
+        /** A box the detector found but the recognizer returned nothing for. */
+        const val COLOR_EMPTY = 0xFFFF1744.toInt()
 
         /** Colour legend, in the order the fields appear in a record. */
         val LEGEND: List<Pair<String, Int>> = listOf(
@@ -131,6 +155,7 @@ class BoxDebugView(context: Context) : View(context) {
             "บัญชี" to COLOR_MASK,
             "อ้างอิง" to COLOR_REF,
             "อื่น ๆ" to Color.WHITE,
+            "กล่องว่าง" to COLOR_EMPTY,
         )
     }
 }

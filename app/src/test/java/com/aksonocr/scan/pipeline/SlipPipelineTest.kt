@@ -287,6 +287,37 @@ class SlipPipelineTest {
     }
 
     @Test
+    fun `the receiver printed above a garbled mask is the payee`() {
+        // The real SCB slip prints `ไปยัง / น.ส. ฐิติรัตน์ ไชยทิศ / x-1663`. OCR dropped the label
+        // and garbled the sender's mask to `S-ZZ9XXX-XXX`, so the receiver used to be lost.
+        val page = PageArtifact(
+            lines = listOf(
+                line("CB.", 40),
+                line("โอนเงินสำเร็จ", 80),
+                line("08 ธ.ค. 2569 - 15:08", 120),
+                line("รหัสอ้างอิง: 2026120893ZvaXOZbIDcb5u6z", 160),
+                line("S-ZZ9XXX-XXX", 220),
+                line("น.ส. ฐิติรัตน์ ไชยทิศ", 260),
+                line("x-1663", 300),
+                line("จำนวนเงิน", 380),
+                line("120.00", 420, confidence = AMOUNT_CONFIDENCE),
+                line("ผู้รับเงินสามารถสแกนคิวอาร์โค้ดนี้เพื่อ", 500),
+                line("ตรวจสอบสถานะการโอนเงิน", 540),
+            ),
+            imageWidth = 1000,
+            imageHeight = 1200,
+        )
+
+        val run = FinancePipeline.analyze(page, todayIso = TODAY)
+        val decided = run.records.first()
+
+        assertEquals("ฐิติรัตน์ ไชยทิศ", decided.record.payee.value)
+        assertEquals(12000L, decided.record.amount.satang)
+        assertEquals("1663", decided.record.accountLast4.value)
+        assertEquals(Decision.AUTO_OK, decided.decision)
+    }
+
+    @Test
     fun `the dataset labels a record the slip could not name`() {
         // The SCB slip printed no receiver name: only the person's own account (x-1663) and a QR
         // caption. The payee stays empty, but the person's dataset still explains the record.
@@ -296,7 +327,6 @@ class SlipPipelineTest {
                 line("โอนเงินสำเร็จ", 80),
                 line("08 ธ.ค. 2569 - 15:02", 120),
                 line("รหัสอ้างอิง: 20261208752ZbAk5DDXIlyRZa", 160),
-                line("างสาว ฐิติรัตน์ I.", 220),
                 line("S-ZZ9XXX-XXX", 260),
                 line("x-1663", 300),
                 line("จำนวนเงิน", 380),

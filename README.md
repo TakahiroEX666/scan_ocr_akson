@@ -22,7 +22,8 @@
 | **ภาพหน้าจอหลายรายการ** | `RowSegmenter` แยกตาม geometry → 1 ภาพ = N records |
 | บัตรประชาชน | parse เลข 13 หลัก + checksum Mod 11, ชื่อ, วันเกิด (พ.ศ.), ที่อยู่, หน้า Result แก้ไขได้ |
 | Auto-capture | อ่านเลขบัตรถูก checksum ติดกัน 3 เฟรม → ถ่ายภาพนิ่งอัตโนมัติ |
-| **OCR Lab (debug)** | corpus + metric ต่อ field + unsafe counter + accept-as-golden + export JSON (`docs/LAB.md`) |
+| **OCR Lab (debug)** | corpus + metric ต่อ field + **line recall** + unsafe counter + accept-as-golden + export JSON (`docs/LAB.md`) |
+| **Hybrid detector** | ML Kit (realtime) + **PP-OCRv6_tiny_det** DB detector (stills) รวม box แบบ IoU-merge (`docs/DETECTION.md`) |
 
 ## Pipeline
 
@@ -114,6 +115,8 @@ gradle testDebugUnitTest
 - `RowSegmenterTest` — จัดแถวตาม geometry, ข้ามแถวยอดคงเหลือ
 - `SafetyGateTest` — ทุกเงื่อนไขที่บล็อก auto-import, `AMOUNT_STRUCTURAL`, `DATE_FROM_FILE`, `unsafeAutoOk`
 - `AdviceTest` — advisor ต้องลดระดับได้อย่างเดียว (ห้ามเลื่อน DRAFT ขึ้น AUTO_OK)
+- `DbDetPostProcessorTest` — DB prob map → box (threshold/score/unclip/logits/scale/IoU)
+- `BoxMergeTest` — รวม box สอง detector แบบไม่ให้อ่านบรรทัดเดิมซ้ํา
 - `DirectionClassifierTest` — คำบอกทิศทาง, ผู้รับเป็นบริษัท (inferred), โอนตัวเอง, เงินเดือน, แคปชัน QR
 - `EntityResolverTest` — dataset match ด้วยชื่อ/keyword/บัญชี 4 หลัก + กฎ "บัญชีใช้เมื่อไม่มีชื่อ"
 - `DescriptionsTest` — คำอธิบายอัตโนมัติ (`โอนให้พ่อ`, `จ่ายที่7-Eleven`, ไม่มีชื่อ → บอกบัญชี)

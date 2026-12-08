@@ -30,6 +30,14 @@ data class ExpectedCase(
     val records: List<ExpectedRecord> = emptyList(),
     /** Optional reference transcript, used for CER only. */
     val ocrText: String? = null,
+    /**
+     * Ground-truth lines read from the slip image itself (one per printed line).
+     *
+     * This is what makes "did the detector find the name?" a number instead of an opinion: the lab
+     * reports line recall against these lines, so a detector or preprocessing change is judged by
+     * data (`docs/DETECTION.md`).
+     */
+    val lines: List<String> = emptyList(),
     val note: String? = null,
 )
 

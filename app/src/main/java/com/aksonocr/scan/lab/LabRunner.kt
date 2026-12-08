@@ -6,6 +6,7 @@ import android.os.Build
 import com.aksonocr.scan.data.OcrRepository
 import com.aksonocr.scan.data.OwnerStore
 import com.aksonocr.scan.data.model.ModelRepository
+import com.aksonocr.scan.domain.OcrResult
 import com.aksonocr.scan.domain.ScanMode
 import com.aksonocr.scan.pipeline.Decision
 import com.aksonocr.scan.pipeline.FinancePipeline
@@ -52,6 +53,10 @@ data class CaseScore(
     val docTypeMatch: Boolean? = null,
     val fields: List<FieldScore> = emptyList(),
     val cer: Float? = null,
+    /** Share of the case's ground-truth lines that the pipeline actually read (0..1). */
+    val lineRecall: Float? = null,
+    /** Which detector ran and which model it used, e.g. `hybrid/imported-4620000B`. */
+    val detector: String? = null,
     val decision: String? = null,
     /** True when a wrong amount would have been written to the ledger without asking. */
     val unsafe: Boolean = false,
@@ -67,6 +72,8 @@ data class LabSummary(
     val cases: List<CaseScore> = emptyList(),
     val fieldAccuracy: Map<String, Float> = emptyMap(),
     val averageCer: Float? = null,
+    /** Mean line recall over the cases that carry ground-truth lines. */
+    val averageLineRecall: Float? = null,
     val unsafeCount: Int = 0,
     val autoOkCount: Int = 0,
     val draftCount: Int = 0,
@@ -164,10 +171,12 @@ class LabRunner(
             docTypeMatch = expected?.docType?.let { it == run?.docType?.name },
             fields = fields,
             cer = TextMetrics.cer(expected?.ocrText, result.text),
+            lineRecall = lineRecall(expected, result),
             decision = decided?.decision?.name,
             unsafe = run?.unsafeAutoOk == true,
             reasons = decided?.reasons?.map { it.name } ?: emptyList(),
             recordCount = run?.records?.size ?: 0,
+            detector = run?.page?.versions?.detector,
             run = run?.copy(inputHash = hash),
             message = if (run == null) "ยังไม่มีผลจาก pipeline" else null,
         )
@@ -191,12 +200,14 @@ class LabRunner(
                 fieldScores.count { it.match }.toFloat() / fieldScores.size.toFloat()
             }
         val cers = scores.mapNotNull { it.cer }
+        val recalls = scores.mapNotNull { it.lineRecall }
 
         return LabSummary(
             createdAtEpochMs = System.currentTimeMillis(),
             cases = scores,
             fieldAccuracy = accuracy,
             averageCer = if (cers.isEmpty()) null else cers.average().toFloat(),
+            averageLineRecall = if (recalls.isEmpty()) null else recalls.average().toFloat(),
             unsafeCount = scores.count { it.unsafe },
             autoOkCount = scores.count { it.decision == Decision.AUTO_OK.name },
             draftCount = scores.count { it.decision == Decision.DRAFT.name },
@@ -243,6 +254,26 @@ class LabRunner(
     private fun deviceLabel(): String =
         "${Build.MANUFACTURER} ${Build.MODEL} / Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})"
 
+    /**
+     * Share of the ground-truth lines (read from the image by hand) that the pipeline produced.
+     *
+     * A line counts as read when its folded text is at least 80 % similar to an OCR line, so a
+     * one-character slip does not fail the whole line while a dropped name does.
+     */
+    private fun lineRecall(expected: ExpectedCase?, result: OcrResult): Float? {
+        val truth = expected?.lines.orEmpty().filter { it.isNotBlank() }
+        if (truth.isEmpty()) return null
+        val produced = result.lines.map { it.text }
+        if (produced.isEmpty()) return 0f
+        val matched = truth.count { line ->
+            produced.any { actual ->
+                val similarity = TextMetrics.similarity(line, actual)
+                similarity != null && similarity >= LINE_MATCH_THRESHOLD
+            }
+        }
+        return matched.toFloat() / truth.size.toFloat()
+    }
+
     private fun compareText(field: String, expected: String?, actual: String?): FieldScore? {
         // No expectation -> the field is not part of this case's score.
         if (expected.isNullOrBlank()) return null
@@ -273,5 +304,7 @@ class LabRunner(
 
     private companion object {
         const val PAYEE_MATCH_THRESHOLD = 0.8f
+        /** A line is "read" at 80 % folded similarity; a dropped name scores 0. */
+        const val LINE_MATCH_THRESHOLD = 0.8f
     }
 }

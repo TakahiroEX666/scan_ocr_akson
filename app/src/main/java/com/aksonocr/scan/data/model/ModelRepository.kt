@@ -37,6 +37,8 @@ class ModelRepository(private val context: Context) {
         val modelFile: File?,
         val charsetFile: File?,
         val directory: File,
+        /** True when the optional DB detector (`det.onnx`) is installed too. */
+        val detAvailable: Boolean = false,
     ) {
         val missingFiles: List<String>
             get() = if (source == Source.MISSING) listOf(MODEL_FILE_NAME, CHARSET_FILE_NAME) else emptyList()
@@ -82,6 +84,7 @@ class ModelRepository(private val context: Context) {
             modelFile = model.takeIf { imported },
             charsetFile = charset.takeIf { imported },
             directory = directory,
+            detAvailable = File(directory, DET_FILE_NAME).isFile || assetExists(ASSET_DET),
         )
     }
 
@@ -125,6 +128,26 @@ class ModelRepository(private val context: Context) {
         return ImportResult.Success(imported)
     }
 
+    /**
+     * Bytes of the optional DB detector, or null when none is installed.
+     *
+     * PP-OCRv6_tiny_det (`det.onnx`, Apache-2.0) is the intended model. It is an asset, imported the
+     * same way as `rec.onnx`, so the APK stays small and nothing is downloaded at runtime.
+     */
+    fun detModelBytes(): ByteArray? {
+        File(modelDirectory(), DET_FILE_NAME).takeIf { it.isFile }?.let { file ->
+            return runCatching { file.readBytes() }.getOrNull()
+        }
+        return runCatching { context.assets.open(ASSET_DET).use { it.readBytes() } }.getOrNull()
+    }
+
+    /** `imported/1234B`, `bundled/1234B` or `none`, stored with every run. */
+    fun detVersionText(): String {
+        File(modelDirectory(), DET_FILE_NAME).takeIf { it.isFile }?.let { return "imported/${it.length()}B" }
+        val size = bundledSizeBytes(ASSET_DET)
+        return if (size > 0L) "bundled/${size}B" else "none"
+    }
+
     fun readModelBytes(): ByteArray {
         val status = status()
         status.modelFile?.let { return it.readBytes() }
@@ -160,14 +183,14 @@ class ModelRepository(private val context: Context) {
     fun modelVersionText(): String {
         cachedModelVersion?.let { return it }
         val status = status()
-        val size = status.modelFile?.length() ?: bundledSizeBytes()
+        val size = status.modelFile?.length() ?: bundledSizeBytes(ASSET_MODEL)
         val text = "${status.description}/${size}B"
         cachedModelVersion = text
         return text
     }
 
-    private fun bundledSizeBytes(): Long = try {
-        context.assets.open(ASSET_MODEL).use { stream ->
+    private fun bundledSizeBytes(assetPath: String): Long = try {
+        context.assets.open(assetPath).use { stream ->
             var total = 0L
             val buffer = ByteArray(64 * 1024)
             while (true) {
@@ -178,13 +201,14 @@ class ModelRepository(private val context: Context) {
             total
         }
     } catch (error: Throwable) {
-        Log.w(TAG, "อ่านขนาดโมเดลใน assets ไม่ได้", error)
+        Log.w(TAG, "อ่านขนาด $assetPath ใน assets ไม่ได้", error)
         0L
     }
 
-    private fun hasBundledAssets(): Boolean = try {
-        context.assets.open(ASSET_MODEL).close()
-        context.assets.open(ASSET_CHARSET).close()
+    private fun hasBundledAssets(): Boolean = assetExists(ASSET_MODEL) && assetExists(ASSET_CHARSET)
+
+    private fun assetExists(path: String): Boolean = try {
+        context.assets.open(path).close()
         true
     } catch (error: Throwable) {
         false
@@ -193,6 +217,8 @@ class ModelRepository(private val context: Context) {
     private fun targetNameFor(displayName: String): String? {
         val lower = displayName.lowercase(Locale.US)
         return when {
+            // `det.onnx` is the detector; any other .onnx is the recognizer.
+            lower.endsWith(".onnx") && lower.contains("det") -> DET_FILE_NAME
             lower.endsWith(".onnx") -> MODEL_FILE_NAME
             lower.endsWith(".json") -> CHARSET_FILE_NAME
             else -> null
@@ -212,11 +238,15 @@ class ModelRepository(private val context: Context) {
 
         const val MODEL_FILE_NAME = "rec.onnx"
         const val CHARSET_FILE_NAME = "rec_charset.json"
+
+        /** Optional DB detector (PP-OCRv6_tiny_det, Apache-2.0). */
+        const val DET_FILE_NAME = "det.onnx"
         private const val DIRECTORY_NAME = "aksonocr"
 
         /** Bundled copy, shipped in the APK (Apache-2.0). */
         private const val ASSET_MODEL = "akson_ocr/rec.onnx"
         private const val ASSET_CHARSET = "akson_ocr/rec_charset.json"
+        private const val ASSET_DET = "akson_ocr/det.onnx"
 
         private const val MIN_FILE_BYTES = 1024L
     }

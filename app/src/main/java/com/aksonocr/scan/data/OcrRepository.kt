@@ -4,7 +4,10 @@ import android.graphics.Bitmap
 import android.os.SystemClock
 import android.util.Log
 import com.aksonocr.scan.BuildConfig
+import com.aksonocr.scan.data.detection.DetectMode
+import com.aksonocr.scan.data.detection.HybridTextDetector
 import com.aksonocr.scan.data.detection.MlKitTextDetector
+import com.aksonocr.scan.data.detection.OnnxDbTextDetector
 import com.aksonocr.scan.data.model.ModelRepository
 import com.aksonocr.scan.data.qr.ZxingQrReader
 import com.aksonocr.scan.data.recognition.AksonRecognitionEngine
@@ -15,6 +18,7 @@ import com.aksonocr.scan.domain.RecognizedLine
 import com.aksonocr.scan.domain.ScanMode
 import com.aksonocr.scan.pipeline.AdviceRequest
 import com.aksonocr.scan.pipeline.BoxArtifact
+import com.aksonocr.scan.pipeline.BoxSplitter
 import com.aksonocr.scan.pipeline.ConfidenceAdvisor
 import com.aksonocr.scan.pipeline.ENGINE_AKSON_THAI
 import com.aksonocr.scan.pipeline.EngineVersions
@@ -65,9 +69,25 @@ import kotlin.math.sqrt
  */
 class OcrRepository(
     private val modelRepository: ModelRepository,
-    private val detector: MlKitTextDetector = MlKitTextDetector(),
-    private val qrReader: ZxingQrReader = ZxingQrReader(),
+    qrReader: ZxingQrReader = ZxingQrReader(),
 ) : Closeable {
+
+    /**
+     * ML Kit for frames, the DB detector for stills, both when the model is installed
+     * (`data/detection/HybridTextDetector.kt`). Built lazily because the ONNX session reads and
+     * parses `det.onnx` on first use.
+     */
+    private val detectorDelegate = lazy { HybridTextDetector(onnx = createOnnxDetector()) }
+    private val detector: HybridTextDetector by detectorDelegate
+
+    private val qrReader = qrReader
+
+    private fun createOnnxDetector(): OnnxDbTextDetector? {
+        val bytes = modelRepository.detModelBytes() ?: return null
+        return runCatching { OnnxDbTextDetector(bytes) }
+            .onFailure { Log.w(TAG, "โหลด det.onnx ไม่สำเร็จ — ใช้ ML Kit แทน", it) }
+            .getOrNull()
+    }
 
     @Volatile
     private var engine: AksonRecognitionEngine? = null
@@ -123,6 +143,8 @@ class OcrRepository(
         entities: List<KnownEntity> = emptyList(),
         /** Optional second opinion before a record is auto-imported (`pipeline/Advice.kt`). */
         advisor: ConfidenceAdvisor = NoopAdvisor,
+        /** Detector for stills; live frames always use ML Kit. */
+        detectMode: DetectMode = DetectMode.HYBRID,
     ): OcrResult = withContext(Dispatchers.Default + CoroutineName("ocr-pipeline")) {
         releaseDeferredRecycle()
 
@@ -137,6 +159,10 @@ class OcrRepository(
         // still images (processed once) and ID cards (small, dense text).
         val allowFullFrameRetry = !useRoi || mode == ScanMode.ID_CARD
 
+        // Live frames keep ML Kit: a DB detector at a few hundred milliseconds per pass would
+        // break the preview. Stills use whatever the caller asked for.
+        val effectiveDetectMode = if (useRoi) DetectMode.ML_KIT else detectMode
+
         val detectionStarted = SystemClock.elapsedRealtime()
         var detection = runDetection(
             source = bitmap,
@@ -145,6 +171,7 @@ class OcrRepository(
             targetWidth = REALTIME_DETECTION_TARGET_WIDTH,
             maxLines = maxLines,
             viewAspect = viewAspect,
+            detectMode = effectiveDetectMode,
         )
         var boxes = detection.boxes
         detection.failure?.let { errors += StageError("detect", it) }
@@ -157,6 +184,7 @@ class OcrRepository(
                 targetWidth = FALLBACK_DETECTION_TARGET_WIDTH,
                 maxLines = maxLines,
                 viewAspect = viewAspect,
+                detectMode = effectiveDetectMode,
             )
             boxes = detection.boxes
             detection.failure?.let { errors += StageError("detect-retry", it) }
@@ -177,6 +205,7 @@ class OcrRepository(
                         targetWidth = REALTIME_DETECTION_TARGET_WIDTH,
                         maxLines = maxLines,
                         viewAspect = viewAspect,
+                        detectMode = effectiveDetectMode,
                     )
                     detectionCompleted = true
                     if (run.boxes.isNotEmpty()) {
@@ -203,9 +232,15 @@ class OcrRepository(
 
         val recognizeStarted = SystemClock.elapsedRealtime()
         val ordered = LineAggregator.sortReadingOrder(boxes)
-        val recognized = ArrayList<RecognizedLine>(ordered.size)
+        // ML Kit sometimes returns one box for a name and the bank line under it; the recognizer
+        // then reads only the sharper line and the party name is lost. Tall boxes are split back
+        // into the lines they contain (`pipeline/BoxSplitter.kt`).
+        val medianHeight = BoxSplitter.medianHeight(ordered)
+        val linesToRead = ordered.flatMap { box -> BoxSplitter.split(box, medianHeight) }
+        val recognized = ArrayList<RecognizedLine>(linesToRead.size)
+        val emptyBoxes = ArrayList<BoxArtifact>()
 
-        for (box in ordered) {
+        for (box in linesToRead) {
             if (box.height < MIN_DETECTED_LINE_HEIGHT || box.width < MIN_DETECTED_LINE_WIDTH) continue
 
             // 25 % above / 20 % below keeps Thai tone marks inside the crop.
@@ -236,6 +271,9 @@ class OcrRepository(
                             ),
                         )
                     }
+                } else {
+                    // Detected but unreadable: kept so the lab can show DET vs REC at a glance.
+                    emptyBoxes += BoxArtifact.from(padded)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -281,6 +319,8 @@ class OcrRepository(
             imageHeight = bitmap.height,
             upsideDown = readUpsideDown,
             qrRaw = qrRaw,
+            detectedBoxes = linesToRead.size,
+            emptyBoxes = emptyBoxes.toList(),
             timingsMs = mapOf(
                 "detectMs" to detectMs,
                 "recognizeMs" to recognizeMs,
@@ -290,7 +330,7 @@ class OcrRepository(
             errors = errors.toList(),
             versions = EngineVersions(
                 recognizer = engineVersionText(),
-                detector = DETECTOR_ID,
+                detector = detectorVersionText(),
                 preprocess = engineInfo.takeIf { it.isNotEmpty() } ?: "",
                 pipeline = PIPELINE_VERSION,
             ),
@@ -360,12 +400,13 @@ class OcrRepository(
         targetWidth: Int,
         maxLines: Int,
         viewAspect: Float,
+        detectMode: DetectMode,
     ): DetectionRun {
         val input = buildDetectionInput(source, mode, useRoi, targetWidth, viewAspect)
         var detectionFinished = false
         activeDetections.incrementAndGet()
         try {
-            val result = detector.detectLineBoxes(input.bitmap, maxLines)
+            val result = detector.detectLineBoxes(input.bitmap, maxLines, detectMode)
             detectionFinished = true
             return DetectionRun(result.boxes.map { input.mapToSource(it) }, result.failure)
         } finally {
@@ -566,8 +607,10 @@ class OcrRepository(
     @Synchronized
     private fun closeDetectorOnce() {
         if (!closeRequested) return
+        // Never build the detector (and its ONNX session) just to close it.
+        if (!detectorDelegate.isInitialized()) return
         runCatching { detector.close() }
-            .onFailure { Log.w(TAG, "ปิด ML Kit detector ไม่สำเร็จ", it) }
+            .onFailure { Log.w(TAG, "ปิด detector ไม่สำเร็จ", it) }
     }
 
     /**
@@ -589,6 +632,10 @@ class OcrRepository(
 
     private fun engineVersionText(): String =
         "akson-thai/${modelRepository.modelVersionText()}"
+
+    /** `hybrid/bundled-1234B` — which detector ran and which model bytes it used. */
+    private fun detectorVersionText(): String =
+        "${detector.lastMode.name.lowercase(Locale.US)}/${modelRepository.detVersionText()}"
 
     private fun todayIso(): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
 

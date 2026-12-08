@@ -81,6 +81,14 @@ data class PageArtifact(
     val imageHeight: Int = 0,
     val upsideDown: Boolean = false,
     val qrRaw: String? = null,
+    /** How many boxes the detector returned for this page. */
+    val detectedBoxes: Int = 0,
+    /**
+     * Boxes that were detected but read as **empty**. They are the difference between "the name is
+     * not on the slip" and "the name is there but ML Kit never boxed it" (or boxed it and the
+     * recognizer returned nothing) — the one question a text log can never answer.
+     */
+    val emptyBoxes: List<BoxArtifact> = emptyList(),
     val timingsMs: Map<String, Long> = emptyMap(),
     val errors: List<StageError> = emptyList(),
     val versions: EngineVersions = EngineVersions(),

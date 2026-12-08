@@ -1,0 +1,88 @@
+package com.aksonocr.scan.data.detection
+
+import android.graphics.Bitmap
+import android.util.Log
+import com.aksonocr.scan.domain.LineBox
+import com.aksonocr.scan.pipeline.BoxMerge
+import java.io.Closeable
+
+/**
+ * Chooses how to find text boxes, per scenario (`DetectMode`).
+ *
+ * * [DetectMode.ML_KIT] — live camera frames: ML Kit only, so the preview keeps its frame rate.
+ * * [DetectMode.ONNX] — stills: the DB detector, which returns scored polygon-quality boxes.
+ * * [DetectMode.HYBRID] — stills that matter most: the DB detector first, then ML Kit for whatever
+ *   it missed. On the lab slips ML Kit read 20+ lines per slip but dropped a printed name twice,
+ *   so a second opinion is worth its latency for a single slip.
+ *
+ * When the ONNX model is not installed, every mode falls back to ML Kit and says so in [lastMode].
+ */
+class HybridTextDetector(
+    private val mlKit: MlKitTextDetector = MlKitTextDetector(),
+    private val onnx: OnnxDbTextDetector? = null,
+) : Closeable {
+
+    /** The mode actually used for the last call, after the model availability check. */
+    @Volatile
+    var lastMode: DetectMode = DetectMode.ML_KIT
+        private set
+
+    val hasOnnx: Boolean get() = onnx != null
+
+    fun onnxInfo(): String = onnx?.info ?: ""
+
+    suspend fun detectLineBoxes(
+        bitmap: Bitmap,
+        maxLines: Int,
+        mode: DetectMode,
+    ): DetectionResult {
+        val dbDetector = onnx
+        val effective = when {
+            dbDetector == null -> DetectMode.ML_KIT
+            mode == DetectMode.ML_KIT -> DetectMode.ML_KIT
+            else -> mode
+        }
+        lastMode = effective
+
+        return when (effective) {
+            DetectMode.ML_KIT -> mlKit.detectLineBoxes(bitmap, maxLines)
+
+            DetectMode.ONNX -> {
+                val primary = dbDetector.detect(bitmap, maxLines)
+                if (primary.boxes.isEmpty()) {
+                    // A DB detector that finds nothing is either a wrong model or an empty page;
+                    // ML Kit decides (and its failure is reported when both fail).
+                    val fallback = mlKit.detectLineBoxes(bitmap, maxLines)
+                    DetectionResult(fallback.boxes, primary.failure ?: fallback.failure)
+                } else {
+                    primary
+                }
+            }
+
+            DetectMode.HYBRID -> {
+                val primary = dbDetector.detect(bitmap, maxLines)
+                val secondary = mlKit.detectLineBoxes(bitmap, maxLines)
+                val merged = merge(primary.boxes, secondary.boxes, maxLines)
+                DetectionResult(merged, primary.failure ?: secondary.failure)
+            }
+        }
+    }
+
+    /**
+     * Keeps every DB box and adds the ML Kit boxes that do not overlap one, so a line found by both
+     * is only read once (recognizing it twice would duplicate it in the transcript).
+     */
+    fun merge(primary: List<LineBox>, secondary: List<LineBox>, maxLines: Int): List<LineBox> =
+        BoxMerge.union(primary, secondary, maxLines)
+
+    override fun close() {
+        runCatching { mlKit.close() }
+            .onFailure { Log.w(TAG, "ปิด ML Kit detector ไม่สำเร็จ", it) }
+        runCatching { onnx?.close() }
+            .onFailure { Log.w(TAG, "ปิด ONNX detector ไม่สำเร็จ", it) }
+    }
+
+    private companion object {
+        private const val TAG = "HybridTextDetector"
+    }
+}

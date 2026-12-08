@@ -58,8 +58,14 @@ object PartyExtractor {
     fun extract(lines: List<String>): Result {
         if (lines.isEmpty()) return Result()
         val masked = lines.mapIndexedNotNull { index, line ->
-            MASKED_ACCOUNT.find(line)?.let { match ->
-                index to match.groupValues[1].takeIf { it.length == 4 }
+            val strict = MASKED_ACCOUNT.find(line)
+            when {
+                strict != null -> index to strict.groupValues[1].takeIf { it.length == 4 }
+                // A garbled mask (`X-7L6ZX-X-XXX`, `S-ZZ9XXX-XXX`) still marks where an account
+                // sits: its position is what keeps the sender and receiver apart, even though the
+                // digits themselves are unreadable.
+                looksLikeMask(line) -> index to null
+                else -> null
             }
         }
         val merchant = merchantPayee(lines)
@@ -104,8 +110,13 @@ object PartyExtractor {
             receiver = labelledReceiver.takeUnless { it.isEmpty }
                 ?: positionalReceiver
                 ?: merchant,
-            accountLast4 = firstLast4?.let { last4 ->
-                TextField(last4, Provenance(FieldSource.MASKED_ANCHOR, confidence = 0.9f, lineIndex = firstIndex))
+            // The first mask whose digits were read: a garbled mask still marks the position but
+            // cannot name an account (SCB prints the sender mask as `S-ZZ9XXX-XXX`).
+            accountLast4 = masked.firstOrNull { it.second != null }?.let { entry ->
+                TextField(
+                    value = entry.second!!,
+                    provenance = Provenance(FieldSource.MASKED_ANCHOR, 0.9f, entry.first),
+                )
             } ?: TextField.EMPTY,
             merchantName = merchant,
         )
