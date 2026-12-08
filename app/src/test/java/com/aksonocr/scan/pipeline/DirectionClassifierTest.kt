@@ -55,7 +55,10 @@ class DirectionClassifierTest {
     }
 
     @Test
-    fun `a person payee with no wording stays unknown`() {
+    fun `garbled names do not count as bank wording`() {
+        // Same slip as above, but this one runs the loose wording match with every line available:
+        // `จักรินทร์` / `วิโรจน์ เฟื่องสินธ์` must not be mistaken for the title, or a person-to-person
+        // transfer would be labelled with a direction nobody printed.
         val result = DirectionClassifier.classify(
             text = "XXX-X-X7547-X\n1,164.00 บาท",
             sender = "จักรินทร์",

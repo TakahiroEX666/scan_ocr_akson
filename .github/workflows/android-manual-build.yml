@@ -74,13 +74,20 @@ jobs:
             echo "::warning::android-35 platform not found on this runner"
           fi
 
-      # The recognizer is bundled in the APK since 1.1.0: a build without it produces an app
-      # that cannot scan anything, so fail early and loudly.
-      - name: Verify the bundled recognizer is committed
+      # The recognizer is bundled in the APK: a build without it produces an app that cannot scan
+      # anything, so fail early and loudly. The detector is optional (the pipeline falls back to
+      # ML Kit) but a half-copied file must never ship.
+      - name: Verify the bundled models
         run: |
           set -euo pipefail
           test -s app/src/main/assets/akson_ocr/rec.onnx
           test -s app/src/main/assets/akson_ocr/rec_charset.json
+          if [ -e app/src/main/assets/akson_ocr/det.onnx ]; then
+            test -s app/src/main/assets/akson_ocr/det.onnx
+            echo "det.onnx bundled: $(wc -c < app/src/main/assets/akson_ocr/det.onnx) bytes"
+          else
+            echo "::warning::det.onnx is not bundled; the pipeline will fall back to ML Kit"
+          fi
           ls -l app/src/main/assets/akson_ocr/
 
       - name: Unit tests (JVM, no device needed)
