@@ -16,7 +16,20 @@ ML Kit ให้ box แกนตรง **ไม่มี score** และบ�
 |---|---|---|
 | `ML_KIT` | **กล้อง realtime** (ทุกเฟรม) | ~40–100 ms / เฟรม |
 | `ONNX` | ภาพนิ่ง (สลิป/ใบเสร็จ) | ~150–300 ms / ภาพ |
-| `HYBRID` | ภาพนิ่งที่สำคัญ (ค่าเริ่มต้นของ stills) | ~300–500 ms / ภาพ |
+| `HYBRID` | ภาพนิ่งที่สำคัญ (**ไม่ใช่ค่าเริ่มต้นแล้ว** — ดูข้อ 0) | ~300–500 ms / ภาพ |
+
+## 0. สถานะจริงของ ONNX det (อัพเดต: วัดแล้ว)
+
+**ONNX det ให้ 0 กล่อง ทุกเคส 12/12 ใน lab** ⇒ ค่าเริ่มต้นของภาพนิ่งเปลี่ยนเป็น `DetectMode.ML_KIT`
+(`OcrRepository.recognize(detectMode = DetectMode.ML_KIT)`) — โค้ด det ยังอยู่ แต่ไม่ถูกเรียกในเส้นทางปกติ
+
+หลักฐาน: `onnx=0`, `boxes = mlkit` เป๊ะทุกเคส,
+`map min=0.00 max=1.00 mean=0.06 above=6% components=1 dropped=1`
+
+ปันหาชื่อที่ det เคยถูกคาดหวังให้แก้ → ใช้ **strip-sweep recovery** แทน (`OcrRepository.recoverNameLines`)
+อ่าน 10 แถบในครึ่งบนของหน้า แล้วเก็บเฉพาะบรรทัดที่ `cleanedName` ผ่าน → gate ใส่ `PAYEE_FROM_RECOVERY` (blocker)
+
+ถ้าจะกลับมาทดลอง det: ส่ง `DetectMode.HYBRID` เอง แล้วอ่าน `det-map … | t0.2/0.4=…` ใน `errors`
 | (batch) | first-run 100–1000 ใบ | ชั้น 1 = `ML_KIT` เพื่อ import เร็ว → ชั้น 2 = `HYBRID` เฉพาะที่ยัง DRAFT |
 
 `OcrRepository.recognize(detectMode = …)` เลือกให้; **realtime บังคับ ML Kit เสมอ** (กัน preview กระตุก)

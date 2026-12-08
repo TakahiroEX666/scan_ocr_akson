@@ -76,6 +76,11 @@ enum class ReasonCode {
     PAYEE_FROM_QR,
     PAYEE_MISSING,
     PAYEE_LOW_CONFIDENCE,
+    /**
+     * The payee came from the strip sweep, not from a detector box. The text is real, but the
+     * choice of *which* line is the party was geometric, so it is never auto-imported.
+     */
+    PAYEE_FROM_RECOVERY,
     REF_MISSING,
     DIRECTION_CONFIRMED,
     /** The slip printed no wording, but the payee is a business: money went out. */

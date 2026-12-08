@@ -13,6 +13,15 @@ const val PIPELINE_VERSION: String = "finance-1"
 /** Identifier of the Thai recognizer, stored per line so mixed engines stay debuggable. */
 const val ENGINE_AKSON_THAI: String = "akson-thai"
 
+/**
+ * Lines added by the bounded strip sweep, when no detector boxed a name at all.
+ *
+ * The text is still read by the recognizer, but *which* line is the party was decided by scanning
+ * strips rather than by a detector box, so [com.aksonocr.scan.pipeline.SafetyGate] keeps such a
+ * record a draft (`PAYEE_FROM_RECOVERY`) instead of auto-importing it.
+ */
+const val ENGINE_STRIP_RECOVERY: String = "akson-thai/strip"
+
 /** A rectangle in upright-image pixel coordinates (serializable twin of [LineBox]). */
 @Serializable
 data class BoxArtifact(
@@ -95,6 +104,8 @@ data class PageArtifact(
      */
     val detInputWidth: Int = 0,
     val detInputHeight: Int = 0,
+    /** Lines the strip sweep had to add because no detector boxed a name (`0` normally). */
+    val recoveredNames: Int = 0,
     /**
      * Boxes that were detected but read as **empty**. They are the difference between "the name is
      * not on the slip" and "the name is there but ML Kit never boxed it" (or boxed it and the

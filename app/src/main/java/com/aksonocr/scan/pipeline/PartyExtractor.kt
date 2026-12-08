@@ -232,6 +232,20 @@ object PartyExtractor {
     }
 
     /**
+     * True when the page yielded **no party line at all** — the condition for the strip-sweep
+     * recovery.
+     *
+     * Deliberately expressed through [extract] instead of "does any line look like a name": a slip
+     * prints its footer (`ขอบคุณที่ใช้บริการ`) and its bank line too, and those pass the name rules
+     * even when the real payer name was never boxed. Asking the extractor is the only question whose
+     * answer matches [ReasonCode.PAYEE_MISSING].
+     */
+    fun needsRecovery(lines: List<String>): Boolean {
+        val result = extract(lines)
+        return result.sender.isEmpty && result.receiver.isEmpty && result.merchantName.isEmpty
+    }
+
+    /**
      * Cleans one candidate line into a name, or null when the line cannot be a name.
      *
      * @param lineIndex used for provenance only.

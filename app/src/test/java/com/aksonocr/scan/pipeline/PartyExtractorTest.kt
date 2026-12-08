@@ -1,6 +1,7 @@
 package com.aksonocr.scan.pipeline
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -77,6 +78,43 @@ class PartyExtractorTest {
         )
         // A shop called `Promptly` is not the logo.
         assertEquals("Promptly Coffee", PartyExtractor.cleanedName("Promptly Coffee", 0)?.value)
+    }
+
+    @Test
+    fun `a page that already prints a party name needs no recovery`() {
+        // Masked account at index 2, name directly above it: the extractor finds the sender.
+        assertFalse(
+            PartyExtractor.needsRecovery(
+                listOf("โอนเงินสำเร็จ", "ชรินทิพย์ สิขัณฑกสมิต", "XXX-X-x2914-x", "จำนวนเงิน 500.00 บาท"),
+            ),
+        )
+    }
+
+    @Test
+    fun `a payer block with no name line asks for recovery`() {
+        // The real KBank slips: header, account mask, date, amount, bank line — and no name.
+        assertTrue(
+            PartyExtractor.needsRecovery(
+                listOf(
+                    "โอนเงินสำเร็จ",
+                    "XXX-X-x2914-x",
+                    "1 ธ.ค. 69 19:48 น.",
+                    "จำนวนเงิน 500.00 บาท",
+                    "ธ.กสิกรไทย",
+                ),
+            ),
+        )
+    }
+
+    @Test
+    fun `a footer line does not count as a party`() {
+        // `ขอบคุณที่ใช้บริการ` is name-like on its own; it must not satisfy the extractor, or the
+        // strip sweep would be skipped on exactly the slips that need it.
+        assertTrue(
+            PartyExtractor.needsRecovery(
+                listOf("XXX-X-x2914-x", "1 ธ.ค. 69 19:48 น.", "ขอบคุณที่ใช้บริการ"),
+            ),
+        )
     }
 
     @Test

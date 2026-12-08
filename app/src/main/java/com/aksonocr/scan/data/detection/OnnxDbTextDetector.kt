@@ -124,6 +124,9 @@ class OnnxDbTextDetector(
                     val probability = map.first
                     val mapWidth = map.second
                     val mapHeight = map.third
+                    // The map covers the resized input, so one scale factor each way.
+                    val scaleX = bitmap.width.toFloat() / mapWidth.toFloat()
+                    val scaleY = bitmap.height.toFloat() / mapHeight.toFloat()
 
                     val boxes = DbDetPostProcessor.process(
                         prob = probability,
@@ -133,9 +136,8 @@ class OnnxDbTextDetector(
                             threshold = threshold,
                             boxThreshold = boxThreshold,
                             unclipRatio = unclipRatio,
-                            // The map covers the resized input, so one scale factor each way.
-                            scaleX = bitmap.width.toFloat() / mapWidth.toFloat(),
-                            scaleY = bitmap.height.toFloat() / mapHeight.toFloat(),
+                            scaleX = scaleX,
+                            scaleY = scaleY,
                         ),
                     )
                     val mapped = boxes
@@ -169,6 +171,12 @@ class OnnxDbTextDetector(
                             mapHeight = mapHeight,
                             components = boxes.size,
                             dropped = sane.dropped,
+                        ) + " | " + thresholdSweep(
+                            probability = probability,
+                            mapWidth = mapWidth,
+                            mapHeight = mapHeight,
+                            scaleX = scaleX,
+                            scaleY = scaleY,
                         ),
                     )
                 }
@@ -177,6 +185,49 @@ class OnnxDbTextDetector(
             Log.w(TAG, "ONNX detection ล้มเหลว", error)
             DetectionResult(emptyList(), error.message ?: error.javaClass.simpleName)
         }
+    }
+
+    /**
+     * How many boxes each candidate threshold pair would produce, as `t0.3/0.4=12`.
+     *
+     * The lab exposed the real problem with one run: at `0.2/0.4` the map's speckle bridges every
+     * text region into **one** component that covers the page (so it is dropped), while the old
+     * `0.3/0.6` produced none at all. Two guesses would have cost two builds; this sweep costs one
+     * run and answers "which threshold pair actually yields ~a dozen boxes" for the *same* map.
+     * Observational only — it never changes what the pipeline returns.
+     */
+    private fun thresholdSweep(
+        probability: FloatArray,
+        mapWidth: Int,
+        mapHeight: Int,
+        scaleX: Float,
+        scaleY: Float,
+    ): String {
+        val configs = listOf(
+            Triple(0.2f, 0.4f, "0.2/0.4"),
+            Triple(0.3f, 0.4f, "0.3/0.4"),
+            Triple(0.3f, 0.5f, "0.3/0.5"),
+            Triple(0.4f, 0.5f, "0.4/0.5"),
+        )
+        val parts = ArrayList<String>(configs.size)
+        for ((pixelThreshold, scoreThreshold, label) in configs) {
+            val count = runCatching {
+                DbDetPostProcessor.process(
+                    prob = probability,
+                    width = mapWidth,
+                    height = mapHeight,
+                    config = DbDetPostProcessor.Config(
+                        threshold = pixelThreshold,
+                        boxThreshold = scoreThreshold,
+                        unclipRatio = unclipRatio,
+                        scaleX = scaleX,
+                        scaleY = scaleY,
+                    ),
+                ).size
+            }.getOrElse { -1 }
+            parts += "t$label=$count"
+        }
+        return parts.joinToString(" ")
     }
 
     /**

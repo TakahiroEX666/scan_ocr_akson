@@ -81,6 +81,13 @@ object SafetyGate {
                 reasons += ReasonCode.PAYEE_LOW_CONFIDENCE
                 blockers += ReasonCode.PAYEE_LOW_CONFIDENCE
             }
+            // A name found by the strip sweep was never boxed by a detector, so the geometry that
+            // picked it is a guess. The text is real; the choice is not proven — draft, not auto.
+            val payeeLine = draft.payee.provenance?.lineIndex ?: -1
+            if (page.lines.getOrNull(payeeLine)?.engineId == ENGINE_STRIP_RECOVERY) {
+                reasons += ReasonCode.PAYEE_FROM_RECOVERY
+                blockers += ReasonCode.PAYEE_FROM_RECOVERY
+            }
         }
 
         // ---- date

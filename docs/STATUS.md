@@ -51,9 +51,8 @@ Bitmap ──► buildDetectionInput (ROI/realtime, upscale ≤1600)
 
 ## 5. ขั้นถัดไป (ลำดับที่ตกลง)
 
-- **D1 (รอผล)**: หลัง det params ใหม่ → Run all 12 เคส → ดู `onnx=` และชื่อใน `lines`
-  - ถ้า `onnx` เพิ่มและชื่อมา → ปิดเรื่อง det
-  - ถ้ายังไม่มา → ลอง RGB และ/หรือ boxThresh 0.35 (ทีละตัว พร้อมตัวเลข)
+- **D1 (จบแล้ว — ล้มเหลว)**: ONNX det ให้ **0 กล่อง 12/12** ⇒ หยุดใช้ (default = `ML_KIT`)
+  ทางแก้ชื่อที่หาย: **strip-sweep recovery** (`OcrRepository.recoverNameLines`) → `PAYEE_FROM_RECOVERY` (DRAFT)
 - **D2**: two-tier batch (ML Kit เร็ว → refine เฉพาะ DRAFT) + worker 2 ตัว + progress/cancel
 - **D3**: ใบเสร็จ — reading order จาก polygon, จับคู่ชื่อสินค้า↔ราคา, totals cross-check
 - **D4**: rec A/B (PP-OCRv5 Thai)

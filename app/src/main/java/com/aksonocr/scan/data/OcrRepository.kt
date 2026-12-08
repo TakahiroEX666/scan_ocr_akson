@@ -21,6 +21,8 @@ import com.aksonocr.scan.pipeline.BoxArtifact
 import com.aksonocr.scan.pipeline.BoxSplitter
 import com.aksonocr.scan.pipeline.ConfidenceAdvisor
 import com.aksonocr.scan.pipeline.ENGINE_AKSON_THAI
+import com.aksonocr.scan.pipeline.ENGINE_STRIP_RECOVERY
+import com.aksonocr.scan.pipeline.PartyExtractor
 import com.aksonocr.scan.pipeline.EngineVersions
 import com.aksonocr.scan.pipeline.FinancePipeline
 import com.aksonocr.scan.pipeline.KnownEntity
@@ -144,7 +146,7 @@ class OcrRepository(
         /** Optional second opinion before a record is auto-imported (`pipeline/Advice.kt`). */
         advisor: ConfidenceAdvisor = NoopAdvisor,
         /** Detector for stills; live frames always use ML Kit. */
-        detectMode: DetectMode = DetectMode.HYBRID,
+        detectMode: DetectMode = DetectMode.ML_KIT,
     ): OcrResult = withContext(Dispatchers.Default + CoroutineName("ocr-pipeline")) {
         releaseDeferredRecycle()
 
@@ -298,6 +300,28 @@ class OcrRepository(
                 crop.recycle()
             }
         }
+        // ML Kit never boxes the payer/payee name on some slips, and the bundled ONNX detector
+        // returned **0 boxes on every one of the 12 lab slips** (measured, see `docs/STATUS.md`),
+        // so it cannot fix that. The fallback is a bounded strip sweep over the payer block,
+        // filtered by the same name rules the parser uses. It only runs when no name was read, so
+        // the common case pays nothing. A recovered name never auto-imports: the gate keeps the
+        // record a draft (`PAYEE_FROM_RECOVERY`).
+        val primaryLineCount = recognized.size
+        if (readQr && PartyExtractor.needsRecovery(recognized.map { it.text })) {
+            val extra = recoverNameLines(
+                bitmap = bitmap,
+                medianHeight = BoxSplitter.medianHeight(linesToRead),
+                upsideDown = upsideDownCheck || readUpsideDown,
+            )
+            if (extra.isNotEmpty()) {
+                recognized += extra
+                // The parser reads parties by line order, so a recovered line must sit where it is
+                // printed, not at the end of the page.
+                recognized.sortWith(compareBy({ it.box.top }, { it.box.left }))
+            }
+        }
+        val recoveredNames = recognized.size - primaryLineCount
+
         // A silent skip is how "12 boxes, 0 lines, 0 empty" happened — it must be visible.
         if (skippedBoxes > 0) {
             errors += StageError(
@@ -330,7 +354,7 @@ class OcrRepository(
                     box = BoxArtifact.from(line.box),
                     confidence = line.confidence,
                     geometricConfidence = line.geometricConfidence,
-                    engineId = ENGINE_AKSON_THAI,
+                    engineId = line.engineId.ifEmpty { ENGINE_AKSON_THAI },
                     upsideDown = line.upsideDown,
                     normalized = ThaiText.normalize(line.text),
                 )
@@ -340,6 +364,7 @@ class OcrRepository(
             upsideDown = readUpsideDown,
             qrRaw = qrRaw,
             detectedBoxes = linesToRead.size,
+            recoveredNames = recoveredNames,
             onnxBoxes = detection.onnxBoxes,
             mlkitBoxes = detection.mlkitBoxes,
             detInputWidth = detection.inputWidth,
@@ -469,6 +494,71 @@ class OcrRepository(
             }
             if (remaining == 0 && closeRequested) closeDetectorOnce()
         }
+    }
+
+    /**
+     * Reads a few horizontal strips of the payer block and keeps only the ones that look like names.
+     *
+     * Why this exists: two KBank slips print the payer's name but ML Kit boxes neither, and the ONNX
+     * detector contributed zero boxes on all 12 lab slips, so "detect better" was not an option that
+     * worked. What *does* work is the recognizer — so the fallback asks it directly, over a bounded
+     * part of the page, and keeps a line only when [PartyExtractor.cleanedName] accepts it (no bank
+     * names, no captions, no amounts, no dates, no account masks).
+     *
+     * Cost is bounded on purpose: [RECOVERY_STRIPS] reads of a page-height fraction the payer block
+     * occupies, and nothing at all when a name was already found.
+     */
+    private suspend fun recoverNameLines(
+        bitmap: Bitmap,
+        medianHeight: Int,
+        upsideDown: Boolean,
+    ): List<RecognizedLine> {
+        if (bitmap.isRecycled) return emptyList()
+        val engine = runCatching { engineOrCreate() }.getOrNull() ?: return emptyList()
+
+        val lineHeight = medianHeight.coerceAtLeast(MIN_RECOVERY_LINE_HEIGHT)
+        val stripHeight = (lineHeight * RECOVERY_STRIP_FACTOR)
+            .toInt()
+            .coerceIn(MIN_RECOVERY_STRIP_HEIGHT, bitmap.height)
+        val regionBottom = (bitmap.height * RECOVERY_REGION_RATIO)
+            .toInt()
+            .coerceIn(stripHeight, bitmap.height)
+        val step = ((regionBottom - stripHeight) / (RECOVERY_STRIPS - 1)).coerceAtLeast(1)
+
+        val found = ArrayList<RecognizedLine>()
+        val seen = HashSet<String>()
+        for (index in 0 until RECOVERY_STRIPS) {
+            val top = index * step
+            val box = LineBox(0, top, bitmap.width, (top + stripHeight).coerceAtMost(bitmap.height))
+            val crop = BitmapUtils.crop(bitmap, box) ?: continue
+            try {
+                val recognition = engine.recognize(crop, upsideDown)
+                val text = recognition.text.trim()
+                if (text.isEmpty()) continue
+                // The same rules the parser applies: an amount line, a bank line or a caption is
+                // not a party, however confident the recognizer was.
+                val cleaned = PartyExtractor.cleanedName(text, -1) ?: continue
+                val value = cleaned.value ?: continue
+                if (!seen.add(ThaiText.fold(value))) continue
+                found += RecognizedLine(
+                    text = value,
+                    confidence = recognition.confidence,
+                    box = box,
+                    upsideDown = recognition.upsideDown,
+                    geometricConfidence = recognition.geometricConfidence,
+                    engineId = ENGINE_STRIP_RECOVERY,
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                // A broken strip must not stop the sweep; the other strips may still find the name.
+                Log.w(TAG, "กู้ชื่อจากแถบล้มเหลว box=$box", error)
+            } finally {
+                crop.recycle()
+            }
+            if (found.size >= MAX_RECOVERED_NAMES) break
+        }
+        return found
     }
 
     private fun buildDetectionInput(
@@ -710,6 +800,23 @@ class OcrRepository(
         const val MAX_DETECTION_PIXELS = 4_000_000L
 
         const val MIN_DETECTED_LINE_HEIGHT = 6
+
+        // ---- strip-sweep recovery (see `recoverNameLines`)
+
+        /** How many strips are read. Ten at ~2.4 line heights covers the payer block. */
+        private const val RECOVERY_STRIPS = 10
+
+        /** Share of the page height the payer block occupies, top-down. */
+        private const val RECOVERY_REGION_RATIO = 0.5f
+
+        /** A strip is this many median line heights tall, so one line never gets cut in half. */
+        private const val RECOVERY_STRIP_FACTOR = 2.4f
+
+        private const val MIN_RECOVERY_LINE_HEIGHT = 24
+        private const val MIN_RECOVERY_STRIP_HEIGHT = 40
+
+        /** More than a couple of name candidates means the sweep found junk, not a party. */
+        private const val MAX_RECOVERED_NAMES = 3
         const val MIN_DETECTED_LINE_WIDTH = 10
 
         /** A live frame only needs the lines inside the guide. */
