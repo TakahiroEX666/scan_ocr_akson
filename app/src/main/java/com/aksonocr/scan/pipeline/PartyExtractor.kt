@@ -371,7 +371,9 @@ object PartyExtractor {
         if (result.sender.isEmpty) return true
         // A payment rail with no merchant behind it yet: the sweep may still find the company.
         if (isPaymentChannel(result.receiver.value) && merchantBehindChannel(lines).isEmpty) return true
-        return result.receiver.isEmpty && result.merchantName.isEmpty
+        // A sender with a receiver (or a merchant) is enough: the sweep only adds lines, so running
+        // it here would cost ~1.5 s for nothing.
+        return false
     }
 
     /**

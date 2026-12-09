@@ -215,7 +215,10 @@ class SlipPipelineTest {
         assertEquals("2026-11-20", decided.record.dateIso.value)
         // No masked account: the amount is anchored by the fee label instead.
         assertTrue(decided.reasons.contains(ReasonCode.AMOUNT_STRUCTURAL))
-        assertEquals(Decision.AUTO_OK, decided.decision)
+        // The sender is mandatory now (`SENDER_MISSING`): this page prints no payer name at all,
+        // which is exactly the case the user must confirm, so the record stays a draft.
+        assertTrue(decided.reasons.contains(ReasonCode.SENDER_MISSING))
+        assertEquals(Decision.DRAFT, decided.decision)
     }
 
     @Test
@@ -283,7 +286,9 @@ class SlipPipelineTest {
         assertTrue(decided.reasons.contains(ReasonCode.DIRECTION_INFERRED))
         assertEquals(50000L, decided.record.amount.satang)
         assertEquals("F ADVANCE MPAY CO.,LTD.", decided.record.payee.value)
-        assertEquals(Decision.AUTO_OK, decided.decision)
+        // No payer name is printed on this layout; the sender is mandatory, so it is a draft.
+        assertTrue(decided.reasons.contains(ReasonCode.SENDER_MISSING))
+        assertEquals(Decision.DRAFT, decided.decision)
     }
 
     @Test
@@ -314,7 +319,9 @@ class SlipPipelineTest {
         assertEquals("ฐิติรัตน์ ไชยทิศ", decided.record.payee.value)
         assertEquals(12000L, decided.record.amount.satang)
         assertEquals("1663", decided.record.accountLast4.value)
-        assertEquals(Decision.AUTO_OK, decided.decision)
+        // The page prints no sender name, so the record is a draft (sender is mandatory).
+        assertTrue(decided.reasons.contains(ReasonCode.SENDER_MISSING))
+        assertEquals(Decision.DRAFT, decided.decision)
     }
 
     @Test
@@ -400,7 +407,9 @@ class SlipPipelineTest {
         val decided = run.records.first()
 
         assertTrue(decided.reasons.contains(ReasonCode.AMOUNT_STRUCTURAL))
-        assertEquals(Decision.AUTO_OK, decided.decision)
+        // 0.93 is enough for the slot, but this page prints no sender name: sender is mandatory.
+        assertTrue(decided.reasons.contains(ReasonCode.SENDER_MISSING))
+        assertEquals(Decision.DRAFT, decided.decision)
     }
 
     @Test
