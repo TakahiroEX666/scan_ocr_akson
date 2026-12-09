@@ -535,8 +535,10 @@ object PartyExtractor {
         // Long digit runs are account or reference lines. A shop name may carry a terminal number
         // (`LAWSON1O8 P3576 -MRT KLON`), so digits alone only reject a line that has few letters.
         // An account mask read as letters (`X XXXX XXXX8 17 7`) is never a name.
-        val letters = normalized.filter { it.isLetter() }
-        if (letters.isNotEmpty() && letters.count { it == 'X' || it == 'x' } * 2 > letters.length) {
+        val letterRun = normalized.filter { it.isLetter() }
+        if (letterRun.isNotEmpty() &&
+            letterRun.count { it == 'X' || it == 'x' } * 2 > letterRun.length
+        ) {
             return null
         }
         if (ThaiText.digitsOnly(normalized).length >= 5 &&
