@@ -879,7 +879,7 @@ class OcrRepository(
         // ---- strip-sweep recovery (see `recoverNameLines`)
 
         /** Share of the page height the payer block occupies, top-down. */
-        private const val RECOVERY_REGION_RATIO = 0.5f
+        private const val RECOVERY_REGION_RATIO = 0.62f
 
         /** A strip is this many median line heights tall, so one line never gets cut in half. */
         private const val RECOVERY_STRIP_FACTOR = 2.4f

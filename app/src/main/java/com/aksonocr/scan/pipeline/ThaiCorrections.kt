@@ -30,6 +30,8 @@ object ThaiCorrections {
     fun apply(text: String): String {
         if (text.isEmpty()) return text
         var result = text
+        // A leading `นาย` often loses its first consonant: `ายชาโลม` is `นายชาโลม`.
+        if (result.startsWith("าย")) result = "น$result"
         for ((wrong, right) in PAIRS) {
             if (!result.contains(wrong)) continue
             result = replaceWord(result, wrong, right)

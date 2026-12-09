@@ -107,6 +107,18 @@ class PartyExtractorTest {
     }
 
     @Test
+    fun `an account mask read as letters is not a name`() {
+        // 063924's payee became `X XXXX XXXX8 17 7` — a masked account, not a merchant.
+        assertNull(PartyExtractor.cleanedName("X XXXX XXXX8 17 7", 0))
+    }
+
+    @Test
+    fun `a truncated leading nor is restored`() {
+        // 064046/063950: `ายชาโลม` is `นายชาโลม` with the first consonant lost.
+        assertEquals("ชาโลม อ", PartyExtractor.cleanedName("ายชาโลม อ", 0)?.value)
+    }
+
+    @Test
     fun `a shop name with a terminal number survives`() {
         // 064012 prints `LAWSON1O8 P3576 -MRT KLON`: a store name plus an EDC terminal id.
         assertEquals(
@@ -145,6 +157,25 @@ class PartyExtractorTest {
         assertEquals("วิโรจน์", PartyExtractor.cleanedName("วิโรจุน์", 0)?.value)
         assertEquals("ชาโลม อินช้อย", PartyExtractor.cleanedName("ชาโลม อิบช้อย", 0)?.value)
         assertEquals("ฐิติรัตน์ ไชยทิศ", PartyExtractor.cleanedName("จิติรัตน์ ไชยทิศ", 0)?.value)
+    }
+
+    @Test
+    fun `the longest name above the account is the sender`() {
+        // 064113 printed `ฐิติรัตน์ ไ` but the sweep also produced the fragment `ธตรตน`; the longer
+        // reading is the name.
+        val result = PartyExtractor.extract(
+            listOf(
+                "เติมเงินสำเร็จ",
+                "1 ธ.ค. 69 19:48 น.",
+                "ฐิติรัตน์ ไ",
+                "ธตรตน",
+                "ธ.กสิกรไทย",
+                "XXX-X-X4166-x",
+                "F ADVANCE MPAY CO.,LTD.",
+            ),
+        )
+
+        assertEquals("ฐิติรัตน์ ไ", result.sender.value)
     }
 
     @Test

@@ -111,22 +111,25 @@ object PartyExtractor {
         val (firstIndex, firstLast4) = masked.first()
         // Two lines only: the name sits directly above the account. Walking further up starts
         // picking up the app's logo (`QKe`, `by KBank`), which then becomes a payee in the ledger.
-        // Four lines, not two: KTB prints `name / bank / mask` and sometimes the bank twice, so a
-        // two-line window never reached the name at all (063924, 063927, 063932, 063939).
-        val positionalSender = (firstIndex - 1 downTo maxOf(0, firstIndex - 4))
-            .firstNotNullOfOrNull { index ->
+        // The window is four lines because KTB prints `name / bank / mask`; among those candidates
+        // the one with the most letters wins, because OCR fragments (`ธตรตน`) are always shorter
+        // than a real name (`ฐิติรัตน์ ไ`).
+        val senderCandidates = (firstIndex - 1 downTo maxOf(0, firstIndex - 4))
+            .mapNotNull { index ->
                 val line = lines[index]
                 // Every KTB slip prints its own bank name above the account, and OCR garbles it
                 // (`กรุปโทย`, `ธ.กสิกรไทยทร`). A bank is never the sender.
-                if (Banks.looksLikeBankName(line)) return@firstNotNullOfOrNull null
-                val candidate = cleanedName(line, index)
-                // A name has three letters at least: `CB.` (the SCB logo) and `Eส` do not.
-                if (candidate == null || candidate.value.orEmpty().count { it.isLetter() } < 3) {
-                    null
-                } else {
-                    candidate
-                }
+                if (Banks.looksLikeBankName(line)) return@mapNotNull null
+                val candidate = cleanedName(line, index) ?: return@mapNotNull null
+                val value = candidate.value.orEmpty()
+                if (value.count { it.isLetter() } < 3) return@mapNotNull null
+                // `ข่ายบิลสำเร็จ` (a garbled status line) is not a name either.
+                if (looksLikeStatusLine(value)) return@mapNotNull null
+                candidate
             }
+        val positionalSender = senderCandidates.maxByOrNull { candidate ->
+            candidate.value.orEmpty().count { it.isLetter() }
+        }
 
         val positionalReceiver = if (masked.size >= 2) {
             val secondIndex = masked[1].first
@@ -413,13 +416,16 @@ object PartyExtractor {
      * so among business candidates the one with more spaces wins.
      */
     private fun preferBusiness(candidates: List<Pair<Int, String>>): TextField? {
-        val cleaned = candidates.mapNotNull { (index, line) ->
-            cleanedName(line, index)?.let { field -> field to (field.value.orEmpty().count { c -> c == ' ' }) }
-        }
+        val cleaned = candidates.mapNotNull { (index, line) -> cleanedName(line, index) }
         if (cleaned.isEmpty()) return null
-        val businesses = cleaned.filter { (field, _) -> DirectionClassifier.looksLikeBusiness(field.value) }
-        val pool = businesses.ifEmpty { cleaned }
-        return pool.maxWithOrNull(compareBy({ it.second }, { it.first.value?.length ?: 0 }))?.first
+        val businesses = cleaned.filter { DirectionClassifier.looksLikeBusiness(it.value) }
+        // Only among businesses does "more words" mean a better name; with none, the first kept line
+        // is the receiver (picking the longest instead produced an account mask, 063924).
+        return if (businesses.isNotEmpty()) {
+            businesses.maxByOrNull { it.value.orEmpty().count { c -> c == ' ' } }
+        } else {
+            cleaned.first()
+        }
     }
 
     /**
@@ -454,8 +460,9 @@ object PartyExtractor {
         // The payee can be missing for the same reason the sender was: the line is printed but never
         // boxed (063919/063950/064046 print the merchant under `ไปยัง` and OCR read only its codes).
         if (result.receiver.isEmpty && result.merchantName.isEmpty) return true
-        // A payment rail with no merchant behind it yet: the sweep may still find the company.
-        if (isPaymentChannel(result.receiver.value) && merchantBehindChannel(lines).isEmpty) return true
+        // A payment rail with no merchant behind it yet: the sweep may still find the company or the
+        // account holder printed under it (064046 read the holder as `e`).
+        if (isPaymentChannel(result.receiver.value)) return true
         // A sender with a receiver (or a merchant) is enough: the sweep only adds lines, so running
         // it here would cost ~1.5 s for nothing.
         return false
@@ -527,6 +534,11 @@ object PartyExtractor {
         if (letters < 2) return null
         // Long digit runs are account or reference lines. A shop name may carry a terminal number
         // (`LAWSON1O8 P3576 -MRT KLON`), so digits alone only reject a line that has few letters.
+        // An account mask read as letters (`X XXXX XXXX8 17 7`) is never a name.
+        val letters = normalized.filter { it.isLetter() }
+        if (letters.isNotEmpty() && letters.count { it == 'X' || it == 'x' } * 2 > letters.length) {
+            return null
+        }
         if (ThaiText.digitsOnly(normalized).length >= 5 &&
             normalized.count { it.isLetter() } < 8
         ) {
@@ -540,7 +552,9 @@ object PartyExtractor {
         }
 
         val confidence = if (ThaiText.hasThai(normalized)) 0.75f else 0.55f
-        val display = ThaiCorrections.apply(stripHonorific(normalized).trimEnd(' ', '*', '•'))
+        // Corrections run *before* the honorific strip: `ายชาโลม` is `นายชาโลม` with the first
+        // consonant lost, and only after restoring it does the honorific rule apply.
+        val display = stripHonorific(ThaiCorrections.apply(normalized))
         if (display.count { it.isLetter() } < 2) return null
         return TextField(
             value = display,
