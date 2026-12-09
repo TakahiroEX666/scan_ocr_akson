@@ -122,8 +122,24 @@ object Banks {
     }
 
     /** True when the text names a bank (in Thai, English or with the `ธนาคาร` prefix). */
-    fun isBankName(text: String): Boolean {
-        val folded = ThaiText.fold(text)
+    /**
+     * True when the line names a bank, even when OCR garbled it (`กรุปโทย`, `ธ.กสิกรไทยทร`).
+     *
+     * Measured on the lab corpus: garbled bank lines score 0.67–0.70 against their own bank name,
+     * while real person and shop names stay at or below 0.27 — 0.60 separates them with room to
+     * spare, and `กรุงเทพการพิมพ์` (0.50) stays a valid name.
+     */
+    fun looksLikeBankName(text: String): Boolean {
+        val folded = ThaiText.fold(ThaiText.normalize(text).removePrefix("ธ.").trim())
+        if (folded.length < 4) return false
+        if (foldedEnglishNames.any { folded.contains(it) }) return true
+        return foldedThaiNames.any { name ->
+            name.length >= 4 &&
+                (folded.contains(name) || (TextMetrics.similarity(folded, name) ?: 0f) >= 0.60f)
+        }
+    }
+
+    fun isBankName(text: String): Boolean {        val folded = ThaiText.fold(text)
         if (folded.length < MIN_NAME_LENGTH) return false
         if (foldedEnglishNames.any { folded.contains(it) }) return true
         // Thai names are matched exactly (optionally with a corporate suffix), never as a prefix:

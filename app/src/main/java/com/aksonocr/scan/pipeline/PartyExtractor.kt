@@ -109,26 +109,29 @@ object PartyExtractor {
         val (firstIndex, firstLast4) = masked.first()
         // Two lines only: the name sits directly above the account. Walking further up starts
         // picking up the app's logo (`QKe`, `by KBank`), which then becomes a payee in the ledger.
-        val positionalSender = (firstIndex - 1 downTo maxOf(0, firstIndex - 2))
-            .firstNotNullOfOrNull { index -> cleanedName(lines[index], index) }
+        // Four lines, not two: KTB prints `name / bank / mask` and sometimes the bank twice, so a
+        // two-line window never reached the name at all (063924, 063927, 063932, 063939).
+        val positionalSender = (firstIndex - 1 downTo maxOf(0, firstIndex - 4))
+            .firstNotNullOfOrNull { index ->
+                val line = lines[index]
+                // Every KTB slip prints its own bank name above the account, and OCR garbles it
+                // (`กรุปโทย`, `ธ.กสิกรไทยทร`). A bank is never the sender.
+                if (Banks.looksLikeBankName(line)) return@firstNotNullOfOrNull null
+                cleanedName(line, index)
+            }
 
         val positionalReceiver = if (masked.size >= 2) {
             val secondIndex = masked[1].first
-            val between = (firstIndex + 1 until secondIndex).map { it to lines[it] }
-            between.firstNotNullOfOrNull { (index, line) -> cleanedName(line, index) }
+            preferBusiness((firstIndex + 1 until secondIndex).map { it to lines[it] })
         } else {
             // Single mask (payment / top-up): the merchant lines follow the account.
-            (firstIndex + 1 until minOf(lines.size, firstIndex + 5))
-                .firstNotNullOfOrNull { index ->
-                    val line = lines[index]
-                    if (ThaiText.containsAnyFolded(line, AmountParser.AMOUNT_LABELS) ||
+            val candidates = (firstIndex + 1 until minOf(lines.size, firstIndex + 5))
+                .map { it to lines[it] }
+                .filterNot { (_, line) ->
+                    ThaiText.containsAnyFolded(line, AmountParser.AMOUNT_LABELS) ||
                         ThaiText.containsAnyFolded(line, MEMO_LABELS)
-                    ) {
-                        null
-                    } else {
-                        cleanedName(line, index)
-                    }
                 }
+            preferBusiness(candidates)
         }
 
         val receiverCandidate = completeWrappedName(
@@ -137,11 +140,15 @@ object PartyExtractor {
                 ?: accountName.takeUnless { it.isEmpty }
                 ?: merchant,
             lines,
-        )
+        ).let { trimDescriptiveParenthetical(it) }
         val (receiverField, channelField) = withChannel(receiverCandidate, lines)
+        val senderField = enrichWithMarks(
+            labelledSender.takeUnless { it.isEmpty } ?: positionalSender ?: TextField.EMPTY,
+            lines,
+        )
 
         return Result(
-            sender = labelledSender.takeUnless { it.isEmpty } ?: positionalSender ?: TextField.EMPTY,
+            sender = senderField,
             receiver = receiverField,
             channel = channelField,
             // The first mask whose digits were read: a garbled mask still marks the position but
@@ -192,7 +199,50 @@ object PartyExtractor {
         val index = field.provenance?.lineIndex ?: return field
         val next = lines.getOrNull(index + 1)?.trim().orEmpty()
         if (next.isEmpty()) return field
+        // A second *reading* of the same line is not a continuation: joining produced
+        // `… ร้านน้องหอมจัง(ร้านกิ๊ฟก๊อฟ์ ร้านน้องหอมจัง(ร้านกิ๊ฟก๊อฟ์`. Keep the richer reading.
+        val score = TextMetrics.similarity(value, next) ?: 0f
+        if (score >= DUPLICATE_LINE_SIMILARITY) return field.copy(value = richerReading(value, next))
         return field.copy(value = (value.trimEnd() + " " + next).trim())
+    }
+
+    /** Thai vowel/tone marks are the first thing OCR drops: the reading that kept them is better. */
+    private fun richerReading(left: String, right: String): String {
+        val marks = { text: String -> text.count { it in '\u0E31'..'\u0E4E' } }
+        return when {
+            marks(right) != marks(left) -> if (marks(right) > marks(left)) right else left
+            right.length != left.length -> if (right.length > left.length) right else left
+            else -> left
+        }
+    }
+
+    /** Two lines this similar are the same printed line read twice, not a wrapped name. */
+    private const val DUPLICATE_LINE_SIMILARITY = 0.70f
+
+    /** How similar a second reading must be before it may replace the receiver text. */
+    private const val ENRICH_SIMILARITY = 0.75f
+
+    /**
+     * Swaps in a richer reading of the same name when the page printed it more than once.
+     *
+     * 063944 filed the payee as `วโรจน เฟองสนธ์` while the same slip printed `วิโรจน์ เฟื่องสินธ์`
+     * on another line. Thai vowel/tone marks carry the word, so the reading that kept them wins.
+     */
+    private fun enrichWithMarks(field: TextField, lines: List<String>): TextField {
+        val value = field.value ?: return field
+        if (value.count { it in '\u0E31'..'\u0E4E' } >= 3) return field
+        var best = value
+        for (line in lines) {
+            val candidate = ThaiText.normalize(line).trim()
+            if (candidate.isEmpty() || candidate == best) continue
+            val score = TextMetrics.similarity(value, candidate) ?: continue
+            if (score < ENRICH_SIMILARITY) continue
+            // Only a reading with more Thai marks wins; a cleaner-but-plainer line does not.
+            if (candidate.count { it in '\u0E31'..'\u0E4E' } > best.count { it in '\u0E31'..'\u0E4E' }) {
+                best = candidate
+            }
+        }
+        return if (best == value) field else field.copy(value = best)
     }
 
     /** Short Latin logo tokens (`QKe`) are never names. */
@@ -331,7 +381,8 @@ object PartyExtractor {
                 val remainder = line.substring(at + label.length)
                     .trimStart(' ', ':', '-', '\t')
                 val inline = cleanedName(remainder, index)
-                if (inline != null && inline.value != null) return inline
+                // `จาก Eส` — two letters of noise must not beat the name printed on the next line.
+                if (inline != null && (inline.value?.count { it.isLetter() } ?: 0) >= 3) return inline
                 // The name is on the next line.
                 val next = lines.getOrNull(index + 1) ?: continue
                 cleanedName(next, index + 1)?.let { if (it.value != null) return it }
@@ -339,6 +390,46 @@ object PartyExtractor {
         }
         return TextField.EMPTY
     }
+
+    /**
+     * Picks the receiver from the lines between the two accounts.
+     *
+     * A business-like candidate beats the smashed duplicate OCR sometimes prints right above it
+     * (`V NONGNATMERCHANT(OD` above `WONGNAI MERCHANT (QR`): real merchant names carry word spaces,
+     * so among business candidates the one with more spaces wins.
+     */
+    private fun preferBusiness(candidates: List<Pair<Int, String>>): TextField? {
+        val cleaned = candidates.mapNotNull { (index, line) ->
+            cleanedName(line, index)?.let { field -> field to (field.value.orEmpty().count { c -> c == ' ' }) }
+        }
+        if (cleaned.isEmpty()) return null
+        val businesses = cleaned.filter { (field, _) -> DirectionClassifier.looksLikeBusiness(field.value) }
+        val pool = businesses.ifEmpty { cleaned }
+        return pool.maxWithOrNull(compareBy({ it.second }, { it.first.value?.length ?: 0 }))?.first
+    }
+
+    /**
+     * Drops a parenthetical that describes the *bill*, not the merchant.
+     *
+     * 064025 printed `ถุงเงิน (การรถไฟแห่งประเทศไทยรายได้…)`: ถุงเงิน is the wallet the money went to
+     * and the brackets say who the bill is for. A merchant's own branch inside brackets
+     * (`ร้านน้องหอมจัง(ร้านกิ๊ฟก๊อฟ์ บาร์เบอร์)`) is kept, so only known descriptive words trigger it.
+     */
+    private fun trimDescriptiveParenthetical(field: TextField): TextField {
+        val value = field.value ?: return field
+        val open = value.indexOf('(')
+        if (open <= 0) return field
+        val inside = value.substring(open + 1)
+        if (DESCRIPTIVE_PAREN_MARKERS.none { ThaiText.containsFolded(inside, it) }) return field
+        val head = value.substring(0, open).trim()
+        return if (head.count { it.isLetter() } >= 2) field.copy(value = head) else field
+    }
+
+    /** Words inside brackets that describe the bill or the authority behind it. */
+    private val DESCRIPTIVE_PAREN_MARKERS = listOf(
+        "การรถไฟ", "ประเทศไทย", "ประเทสไทย", "รายได้", "การไฟฟ้า", "การประปา", "ค่าบริการ",
+        "ค่าสินค้า", "ใบเสร็จ", "เลขที่", "อ้างอิง",
+    )
 
     /**
      * Splits a receiver that is really a payment rail into merchant + channel.
@@ -369,6 +460,9 @@ object PartyExtractor {
         // read as `D`/`C5`, on 063924 the `จาก` label was read while the name under it was not. So
         // a missing sender is itself the trigger — waiting for a label missed both.
         if (result.sender.isEmpty) return true
+        // The payee can be missing for the same reason the sender was: the line is printed but never
+        // boxed (063919/063950/064046 print the merchant under `ไปยัง` and OCR read only its codes).
+        if (result.receiver.isEmpty && result.merchantName.isEmpty) return true
         // A payment rail with no merchant behind it yet: the sweep may still find the company.
         if (isPaymentChannel(result.receiver.value) && merchantBehindChannel(lines).isEmpty) return true
         // A sender with a receiver (or a merchant) is enough: the sweep only adds lines, so running
@@ -451,11 +545,31 @@ object PartyExtractor {
      * `นางสาว พรทิพย์ งามอารมย์`. Longest first: `นางสาว` must win over `นาง`.
      */
     fun stripHonorific(text: String): String {
-        val trimmed = text.trim().trimEnd(' ', '*', '•')
+        // Bank apps print decoration before the name (`จาก @ นางสาว …`); `@`/`•`/quotes are not
+        // part of it and used to defeat the honorific strip entirely. A trailing single digit is the
+        // mask artefact of `วิโรจน์ 1`.
+        var trimmed = text.trim()
+            .trimStart('@', '•', '*', '»', ':', '-', '"', '\'', ' ')
+            .trimEnd(' ', '*', '•')
+            .replace(Regex("""\s+\d{1}$"""), "")
         for (honorific in HONORIFICS) {
-            if (!trimmed.lowercase().startsWith(honorific)) continue
-            val rest = trimmed.substring(honorific.length).trimStart(' ', '.', '\t').trimEnd(' ', '*', '•')
-            if (rest.count { it.isLetter() } >= 2) return rest
+            val lower = trimmed.lowercase()
+            val exact = lower.startsWith(honorific)
+            // One wrong character is normal for OCR: `จาก มาย ชาโลม` is `นาย ชาโลม`. The tolerance is
+            // limited to a *whole first token* of the same length, so `ทางด่วน…` cannot lose `ทาง`.
+            val firstToken = lower.substringBefore(' ')
+            val near = !exact && firstToken.length == honorific.length &&
+                TextMetrics.levenshtein(firstToken, honorific) <= 1
+            if (!exact && !near) continue
+            val rest = trimmed.substring(honorific.length)
+                .trimStart(' ', '.', '\t')
+                .trimEnd(' ', '*', '•')
+                // A trailing single digit is the mask artefact of `วิโรจน์ 1`, not part of the name.
+                .replace(Regex("""\s+\d{1}$"""), "")
+            if (rest.count { it.isLetter() } >= 2) {
+                trimmed = rest
+                break
+            }
         }
         return trimmed
     }

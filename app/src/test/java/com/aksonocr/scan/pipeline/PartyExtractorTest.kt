@@ -99,11 +99,80 @@ class PartyExtractorTest {
     }
 
     @Test
+    fun `a decorated sender keeps only its name`() {
+        // SCB prints `จาก @ นางสาว จิติรัตน์ L.`; KTB garbles `นาย` into `มาย`.
+        assertEquals("จิติรัตน์ L.", PartyExtractor.stripHonorific("@ นางสาว จิติรัตน์ L."))
+        assertEquals("ชาโลม อิบช้อย", PartyExtractor.stripHonorific("มาย ชาโลม อิบช้อย"))
+        assertEquals("วีโรจน์", PartyExtractor.stripHonorific("วิโรจน์ 1"))
+    }
+
+    @Test
+    fun `a wallet biller keeps the wallet and drops the bill description`() {
+        // 064025: the money went to Krungthai's ถุงเงิน wallet; the brackets describe the bill.
+        val result = PartyExtractor.extract(
+            listOf(
+                "นาย ชาโลม อินช้อย",
+                "Z-6LOXXX-XXX",
+                "ถุงเงิน (การรถไฟแห่งประเทศไทยราย",
+                "ได้TOM3AIRPORT)",
+                "Biller ID : 010753700088205",
+                "จำนวนเงิน",
+                "30.00",
+            ),
+        )
+
+        assertEquals("ถุงเงิน", result.receiver.value)
+    }
+
+    @Test
+    fun `a garbled bank line is never the sender`() {
+        val result = PartyExtractor.extract(
+            listOf(
+                "โอนเงินสำเร็จ",
+                "จักรินทร์ เ",
+                "ธ.กสิกรไทยทร",
+                "ธ.กสิกรไทย",
+                "XXX-X-X7547-x",
+                "วิโรจน์ เฟื่องสินธ์",
+                "xXX-X-x2914-x",
+            ),
+        )
+
+        assertEquals("จักรินทร์ เ", result.sender.value)
+    }
+
+    @Test
+    fun `a wrapped name is not joined with a duplicate reading of itself`() {
+        val field = PartyExtractor.cleanedName("รานนองหอมจัง(ร้านกฟก้อพ", 0)!!
+        val joined = PartyExtractor.completeWrappedName(
+            field,
+            listOf(
+                "รานนองหอมจัง(ร้านกฟก้อพ",
+                "ร้านน้องหอมจัง(ร้านกิ๊ฟก๊อฟ์",
+                "บาร์เบอร์)",
+            ),
+        )
+
+        // The richer reading wins and is not concatenated with itself.
+        assertEquals("ร้านน้องหอมจัง(ร้านกิ๊ฟก๊อฟ์", joined.value)
+    }
+
+    @Test
     fun `a page that already prints a party name needs no recovery`() {
         // Masked account at index 2, name directly above it: the extractor finds the sender.
         assertFalse(
             PartyExtractor.needsRecovery(
                 listOf("โอนเงินสำเร็จ", "ชรินทิพย์ สิขัณฑกสมิต", "XXX-X-x2914-x", "จำนวนเงิน 500.00 บาท"),
+            ),
+        )
+    }
+
+    @Test
+    fun `a page with no sender or receiver asks for recovery`() {
+        // 063919: the merchant under `ไปยัง` was never boxed, so the payee has to be re-read.
+        assertTrue(
+            PartyExtractor.needsRecovery(
+                listOf("08 เม.ย. 2569 - 12:49", "XXX-X-X2914-x", "จำนวนเงิน", "65.00"),
             ),
         )
     }

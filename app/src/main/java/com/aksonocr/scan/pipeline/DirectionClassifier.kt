@@ -50,6 +50,8 @@ object DirectionClassifier {
         // `บจก.` are the abbreviated forms and were the reason a Major Cineplex payment stayed
         // UNKNOWN (`บมจ. เมเจอร์ ซีนีเพล็กซ์ กรุ๊ป`).
         "merchant", "qr by", "บมจ", "บจก", "ร้าน", "e-wallet", "อีวอลเล็ท",
+        // Krungthai's wallet prints the biller as `ถุงเงิน`, with the bill described in brackets.
+        "ถุงเงิน", "wallet",
     )
 
     /** True when the name looks like a company, a shop or a counter service. */

@@ -23,6 +23,10 @@ object DocClassifier {
     val SLIP_MARKERS = listOf(
         "โอนเงินสำเร็จ", "transfer completed", "โอนสำเร็จ", "payment completed", "ชำระเงินสำเร็จ",
         "สลิป", "slip", "เลขที่รายการ", "transaction id", "e-slip",
+        // Bill and top-up payments read as statements otherwise: 063937 printed `จ่ายบิลสำเร็จ`
+        // plus `เลขที่รายการ` and was classified STATEMENT because the generic statement markers
+        // (`รายการ`, `วันที่`) match almost every slip.
+        "จ่ายบิลสำเร็จ", "ชำระบิลสำเร็จ", "จ่ายเงินสำเร็จ", "เติมเงินสำเร็จ", "บิลสำเร็จ",
     )
 
     val STATEMENT_MARKERS = listOf(
@@ -92,8 +96,10 @@ object DocClassifier {
             hasIdMarkers -> DocType.ID_CARD
             qr is QrParse.Parsed -> DocType.SLIP
             hasReceiptMarkers && amounts.isNotEmpty() -> DocType.RECEIPT
-            hasStatementMarkers && amounts.size >= 3 -> DocType.STATEMENT
+            // A slip's own wording wins over the generic statement markers (`รายการ`, `วันที่`),
+            // which every bill-payment slip also prints.
             hasSlipMarkers && amounts.isNotEmpty() -> DocType.SLIP
+            hasStatementMarkers && amounts.size >= 3 -> DocType.STATEMENT
             amounts.isNotEmpty() -> DocType.SLIP
             else -> DocType.UNKNOWN
         }
