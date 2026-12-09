@@ -26,6 +26,21 @@ object RecordExtractor {
      */
     private const val MIN_ANCHOR_LINE_CONFIDENCE = 0.90f
 
+    /**
+     * Markers of the QR caption block that follows the amount on a bank-app slip
+     * (`ผู้รับเงินสามารถสแกน…`, `ตรวจสอบสถานะการโอนเงิน`).
+     *
+     * The amount is printed directly above that block and nothing numeric follows it, which is the
+     * only structural evidence left on a bill slip whose `จำนวนเงิน` label was distorted into `ncnu`.
+     */
+    private val FOOTER_MARKERS = listOf("สแกน", "ตรวจสอบสถานะ", "scan to verify", "scan for")
+
+    /** Vertical overlap, as a percentage of the smaller box, that counts as the same printed row. */
+    private const val ROW_OVERLAP_PERCENT = 60
+
+    /** A printed balance makes any label-less number ambiguous (`คงเหลือ`, `balance`). */
+    private val BALANCE_LABELS = listOf("คงเหลือ", "balance", "available")
+
     fun slipRecord(
         page: PageArtifact,
         profile: SlipProfile?,
@@ -198,21 +213,56 @@ object RecordExtractor {
         candidate: AmountParser.Candidate,
         amounts: List<AmountParser.Candidate>,
     ): Boolean {
-        if (!candidate.hasCurrency || !candidate.hasDecimals) return false
+        // Decimals **or** a currency marker: e-wallet and top-up slips print the amount as a bare
+        // `90.00`, and `90 บาท` without decimals is just as real an amount.
+        if (!candidate.hasDecimals && !candidate.hasCurrency) return false
 
         val lineConfidence = lineConfidences.getOrNull(candidate.lineIndex) ?: page.meanConfidence
         if (lineConfidence < MIN_ANCHOR_LINE_CONFIDENCE) return false
 
+        // A page that prints a balance makes a label-less number ambiguous: the amount and the
+        // balance look identical, so the slot is not evidence and the record stays a draft.
+        if (lines.any { ThaiText.containsAnyFolded(it, BALANCE_LABELS) }) return false
+
         // Another number with evidence earlier in the page means the slot is contested
-        // (a balance, a subtotal, a second amount): do not guess.
-        val scored = amounts.filter { it.score > 0 }
+        // (a balance, a subtotal, a second amount): do not guess. Only a competitor that could be an
+        // amount counts: a terminal id (`5700`) or terminal number (`1000`) printed beside `61.00`
+        // is not a second amount, and treating it as one blocked four EDC slips.
+        val scored = amounts.filter { it.score > 0 && (it.hasDecimals || it.hasCurrency) }
         if (scored.size > 1 && scored.minOf { it.lineIndex } != candidate.lineIndex) return false
 
         val above = previousNonEmpty(lines, candidate.lineIndex)
         val below = nextNonEmpty(lines, candidate.lineIndex)
         val underMask = above != null && looksLikeMask(above)
-        val aboveFee = below != null && ThaiText.containsAnyFolded(below, FEE_LABELS)
-        return underMask || aboveFee
+        val aboveFee = below != null && ThaiText.containsAnyWord(below, FEE_LABELS)
+        // The amount sits right above the QR caption block on bill/top-up slips.
+        val aboveFooter = below != null && ThaiText.containsAnyWord(below, FOOTER_MARKERS)
+        // ML Kit sometimes boxes the printed label apart from its value, so the label is on the same
+        // visual row instead of the same text line.
+        val labelledRow = hasLabelOnSameRow(page, candidate.lineIndex)
+        return underMask || aboveFee || aboveFooter || labelledRow
+    }
+
+    /**
+     * True when an amount label is printed on the same visual row, to the left of [index].
+     *
+     * Matched on the label's own text, never on "any short word to the left", so a reference id or
+     * a shop name cannot label a number as the amount.
+     */
+    private fun hasLabelOnSameRow(page: PageArtifact, index: Int): Boolean {
+        val target = page.lines.getOrNull(index)?.box ?: return false
+        for ((otherIndex, line) in page.lines.withIndex()) {
+            if (otherIndex == index) continue
+            val box = line.box
+            val overlap = minOf(target.bottom, box.bottom) - maxOf(target.top, box.top)
+            if (overlap <= 0) continue
+            val smaller = minOf(target.height, box.height).coerceAtLeast(1)
+            if (overlap * 100 / smaller < ROW_OVERLAP_PERCENT) continue
+            if (box.left >= target.left) continue
+            if (ThaiText.containsAnyWord(line.text, AmountParser.EXCLUDED_LABELS)) continue
+            if (ThaiText.containsAnyWord(line.text, AmountParser.AMOUNT_LABELS)) return true
+        }
+        return false
     }
 
     private fun previousNonEmpty(lines: List<String>, index: Int): String? =

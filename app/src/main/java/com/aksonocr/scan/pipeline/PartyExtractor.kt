@@ -26,7 +26,7 @@ object PartyExtractor {
     val PHONE = Regex("""0\d{2}-\d{3}-\d{4}""")
 
     /** Labels a slip may print instead of (or in addition to) the positional layout. */
-    val SENDER_LABELS = listOf("จาก", "ผู้โอน", "ต้นทาง", "from", "sender")
+    val SENDER_LABELS = listOf("จาก", "ผู้โอน", "ชื่อบัญชีผู้โอน", "ต้นทาง", "from", "sender")
     val RECEIVER_LABELS = listOf("ไปยัง", "ถึง", "ผู้รับ", "ปลายทาง", "to", "receiver", "payee")
     val MEMO_LABELS = listOf("บันทึกช่วยจำ", "หมายเหตุ", "memo", "note", "remark")
 
@@ -80,11 +80,23 @@ object PartyExtractor {
         val merchant = merchantPayee(lines)
         val labelledSender = labelledName(lines, SENDER_LABELS)
         val labelledReceiver = labelledName(lines, RECEIVER_LABELS)
+        // Bill slips name the receiver account instead of the shop (`ชื่อบัญชี : ชิงชัย เมฆทิพย์พาชัย`).
+        // Without it a bill payment has an amount and no payee at all.
+        // Exactly one `ชื่อบัญชี` line. With two (payer above receiver, tails dropped by OCR) the
+        // first match could be the payer, which would label the payment with your own name.
+        val accountNameLines = lines.count { ThaiText.containsAnyFolded(it, ACCOUNT_NAME_LABELS) }
+        val accountName = if (accountNameLines == 1) {
+            labelledName(lines, ACCOUNT_NAME_LABELS)
+        } else {
+            TextField.EMPTY
+        }
 
         if (masked.isEmpty()) {
             return Result(
                 sender = labelledSender,
-                receiver = labelledReceiver.takeUnless { it.isEmpty } ?: merchant,
+                receiver = labelledReceiver.takeUnless { it.isEmpty }
+                    ?: accountName.takeUnless { it.isEmpty }
+                    ?: merchant,
                 merchantName = merchant,
             )
         }
@@ -116,9 +128,14 @@ object PartyExtractor {
 
         return Result(
             sender = labelledSender.takeUnless { it.isEmpty } ?: positionalSender ?: TextField.EMPTY,
+            // `ชื่อบัญชี` is an explicit label, but the positional scan would otherwise return the
+            // whole label line (`ชื่อบัญชี : ชิงชัย …`) as the name; [cleanedName] now rejects such
+            // lines, so the order below keeps the positional evidence first and falls back to the
+            // labelled account holder only when nothing else names the receiver.
             receiver = completeWrappedName(
                 labelledReceiver.takeUnless { it.isEmpty }
                     ?: positionalReceiver
+                    ?: accountName.takeUnless { it.isEmpty }
                     ?: merchant,
                 lines,
             ),
@@ -226,6 +243,11 @@ object PartyExtractor {
         return trimmed.any { it.isUpperCase() } && trimmed.any { it.isLowerCase() }
     }
 
+    /** `ชื่อบัญชี : …` — the receiver account's own name, printed on bill-payment slips. */
+    val ACCOUNT_NAME_LABELS = listOf(
+        "ชื่อบัญชีผู้รับ", "ชื่อบัญชี", "account name",
+    )
+
     /** The shop inside `PRODUCT (shop name)`, if the page prints one. */    fun merchantPayee(lines: List<String>): TextField {
         for ((index, rawLine) in lines.withIndex()) {
             val line = ThaiText.normalize(rawLine)
@@ -318,10 +340,16 @@ object PartyExtractor {
         if (ThaiText.hasNoLetters(normalized)) return null
         if (ThaiText.containsAnyWord(normalized, AmountParser.AMOUNT_LABELS)) return null
         if (ThaiText.containsAnyWord(normalized, AmountParser.EXCLUDED_LABELS)) return null
+        // `ชื่อบัญชี : ชิงชัย เมฆทิพย์พาชัย` is a label line, not a name. Rejecting it here is what
+        // lets the labelled-account fallback supply the clean `ชิงชัย เมฆทิพย์พาชัย` instead.
+        if (ThaiText.containsAnyFolded(normalized, ACCOUNT_NAME_LABELS)) return null
         // A Latin label glued to its number (`AMOUNT10.00`, `FEE5.00`) has no word boundary, so the
         // checks above miss it. A line that starts with a label and carries digits is an amount
         // line — while `Promptly Coffee` (a real shop) has neither.
         val foldedLine = ThaiText.fold(normalized)
+        // A bare `จาก` / `ไปยัง` line is a label, not a name (the positional sender scan used to
+        // return `จาก` itself whenever the name sat on the next line).
+        if ((SENDER_LABELS + RECEIVER_LABELS).any { ThaiText.fold(it) == foldedLine }) return null
         val startsWithLabel = (AmountParser.AMOUNT_LABELS + AmountParser.EXCLUDED_LABELS).any { label ->
             val foldedLabel = ThaiText.fold(label)
             foldedLabel.isNotEmpty() && foldedLine.startsWith(foldedLabel)

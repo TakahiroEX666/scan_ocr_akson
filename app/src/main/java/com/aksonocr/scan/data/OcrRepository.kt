@@ -320,6 +320,9 @@ class OcrRepository(
                 // The parser reads parties by line order, so a recovered line must sit where it is
                 // printed, not at the end of the page.
                 recognized.sortWith(compareBy({ it.box.top }, { it.box.left }))
+                // Visible in the lab JSON: how many lines came back and how many were read twice.
+                val confirmed = extra.count { it.engineId == ENGINE_STRIP_CONFIRMED }
+                errors += StageError("recover", "names=${extra.size} confirmed=$confirmed")
             }
         }
         val recoveredNames = recognized.size - primaryLineCount
@@ -521,7 +524,9 @@ class OcrRepository(
         val lineHeight = medianHeight.coerceAtLeast(MIN_RECOVERY_LINE_HEIGHT)
         val stripHeight = (lineHeight * RECOVERY_STRIP_FACTOR)
             .toInt()
-            .coerceIn(MIN_RECOVERY_STRIP_HEIGHT, bitmap.height)
+            // `coerceIn` throws when the bitmap is shorter than the minimum; clamp instead.
+            .coerceAtLeast(MIN_RECOVERY_STRIP_HEIGHT)
+            .coerceAtMost(bitmap.height)
         val regionBottom = (bitmap.height * RECOVERY_REGION_RATIO)
             .toInt()
             .coerceIn(stripHeight, bitmap.height)
@@ -545,11 +550,16 @@ class OcrRepository(
                 // The same rules the parser applies: an amount line, a bank line or a caption is
                 // not a party, however confident the recognizer was.
                 val cleaned = PartyExtractor.cleanedName(text, -1)?.value
+                // A name read at 0.63 (`วิโรอ` for `วิโรจน์`) is noise from a crop edge; keeping it
+                // split the line into two half-readings and blocked the two-reading confirmation.
+                val confidentName = cleaned?.takeIf { recognition.confidence >= MIN_RECOVERY_CONFIDENCE }
                 // A garbled status line (`โดนเงินสำเร็จ` for `โอนเงินสำเร็จ`) is not a name, but it is
                 // the only direction evidence on the slip — it is added verbatim while the name
                 // rules keep it out of the payee slot. Without this the direction stays UNKNOWN and
                 // a slip we can fully read stays a draft.
-                val value = cleaned ?: text.takeIf { PartyExtractor.looksLikeStatusLine(it) } ?: continue
+                val value = confidentName
+                    ?: text.takeIf { PartyExtractor.looksLikeStatusLine(it) }
+                    ?: continue
                 // Overlapping strips read the same printed line twice. Comparing those two readings
                 // is the whole point: agreement promotes the payee to ENGINE_STRIP_CONFIRMED (see
                 // SafetyGate), while a single reading stays a draft.
@@ -885,6 +895,9 @@ class OcrRepository(
 
         /** Two readings this close are the same printed line. */
         private const val SAME_READING = 0.90f
+
+        /** A name read below this is a crop-edge artefact, not a second opinion. */
+        private const val MIN_RECOVERY_CONFIDENCE = 0.70f
 
         /** How many readings of one line count as a confirmation. */
         private const val STRIP_CONFIRMATIONS = 2

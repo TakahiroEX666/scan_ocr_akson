@@ -26,6 +26,10 @@ object DirectionClassifier {
     /** A payment to a shop, a card or a bill: never a move between the person's accounts. */
     val BILL_MARKERS = listOf(
         "payment completed", "bill payment", "ชำระบิล", "จ่ายบิล", "ชำระค่าบัตร", "payment",
+        // `Biller ID` is printed only on bill payments, and the recognizer reads the `B` as `s`
+        // often enough that `Siller ID` appears in the lab. Without these, five real bill slips
+        // had no direction at all (AMOUNT_LABELED, no wording) and stayed drafts.
+        "biller id", "siller id",
     )
 
     data class Result(
@@ -42,9 +46,10 @@ object DirectionClassifier {
     val BUSINESS_MARKERS = listOf(
         "จำกัด", "บริษัท", "coltd", "co ltd", "company", "ltd", "corporation", "inc",
         "ช็อป", "ชอป", "shop", "มาร์ท", "mart", "7-11", "7eleven", "เซเว่น",
-        // Real make/KBank slips print the recipient as `WONGNAI MERCHANT (QR BY TTB)`, which names
-        // a shop, not a person — without these the direction stayed UNKNOWN and the record a draft.
-        "merchant", "qr by",
+        // Top-up / bill slips name the receiver as a shop, a company or an e-wallet. `บมจ.` and
+        // `บจก.` are the abbreviated forms and were the reason a Major Cineplex payment stayed
+        // UNKNOWN (`บมจ. เมเจอร์ ซีนีเพล็กซ์ กรุ๊ป`).
+        "merchant", "qr by", "บมจ", "บจก", "ร้าน", "e-wallet", "อีวอลเล็ท",
     )
 
     /** True when the name looks like a company, a shop or a counter service. */
@@ -63,12 +68,20 @@ object DirectionClassifier {
      */
     private const val FUZZY_WORDING_THRESHOLD = 0.75f
 
+    /** Every wording phrase, so a line matching one exactly can skip the loose match entirely. */
+    private val ALL_WORDING: List<String> = MONEY_IN + MONEY_OUT
+
     /** Lines whose text is within [FUZZY_WORDING_THRESHOLD] of a phrase, ignoring exact matches. */
     private fun fuzzyHits(lines: List<String>, phrases: List<String>): List<String> {
         if (lines.isEmpty()) return emptyList()
         val hits = LinkedHashSet<String>()
         for (line in lines) {
             if (line.isBlank()) continue
+            // A line that already matches *some* wording exactly needs no loose second opinion.
+            // Without this guard `ชำระเงินสำเร็จ` (exact OUT) also scored **0.750** against
+            // `รับเงินสำเร็จ` (IN) — exactly at the threshold — so an incoming transfer would be
+            // classified as spending with DIRECTION_CONFIRMED and auto-imported.
+            if (ALL_WORDING.any { ThaiText.containsFolded(line, it) }) continue
             for (phrase in phrases) {
                 // An exact hit is already counted against the joined text.
                 if (ThaiText.containsFolded(line, phrase)) continue
@@ -132,21 +145,22 @@ object DirectionClassifier {
                 evidence = evidence + "sender==receiver",
             )
         }
-        if (isMerchantQr || isBill) {
-            return Result(
-                kind = RecordKind.SPENDING,
-                reasons = listOf(ReasonCode.DIRECTION_CONFIRMED),
-                evidence = evidence + "bill-or-merchant",
-            )
-        }
         // Both wordings can appear on one slip (a fee line, a QR caption), so the counts decide.
+        // Wording outranks the generic bill/merchant markers: `payment` and `merchant` also appear on
+        // receive slips (a memo, a footer), while `เงินเข้า`/`รับเงิน` is explicit.
         if (moneyIn.size > moneyOut.size) {
             return Result(RecordKind.INCOME, listOf(ReasonCode.DIRECTION_CONFIRMED), evidence)
         }
         if (moneyOut.isNotEmpty()) {
             return Result(RecordKind.SPENDING, listOf(ReasonCode.DIRECTION_CONFIRMED), evidence)
         }
-        // No wording at all (the title was a logo): a slip that pays a company is money going out.
+        if (isMerchantQr || isBill) {
+            return Result(
+                kind = RecordKind.SPENDING,
+                reasons = listOf(ReasonCode.DIRECTION_CONFIRMED),
+                evidence = evidence + "bill-or-merchant",
+            )
+        }        // No wording at all (the title was a logo): a slip that pays a company is money going out.
         // Money arriving always carries the bank's own wording, so this stays one-directional.
         if (receiverIsBusiness) {
             return Result(

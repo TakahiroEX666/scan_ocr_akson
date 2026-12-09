@@ -71,6 +71,7 @@ object ReceiptExtractor {
             receiver = parties.receiver.value,
             ownerNames = ownerNames,
             isMerchantQr = false,
+            lines = lines,
         )
 
         return RecordDraft(

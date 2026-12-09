@@ -21,6 +21,40 @@ class DirectionClassifierTest {
     ) = DirectionClassifier.classify(text, sender, receiver, owners, merchant)
 
     @Test
+    fun `an incoming slip is not turned into spending by a looser match`() {
+        // The trap: `ชำระเงินสำเร็จ` (out) scores exactly 0.750 against `รับเงินสำเร็จ` (in), which is
+        // the fussy threshold — so a money-in slip got a bogus "out" hit, tied with its real "in"
+        // hit, and fell through to SPENDING with DIRECTION_CONFIRMED (auto-imported as an expense).
+        val result = DirectionClassifier.classify(
+            text = "K+\n24 พ.ย. 69 18:07 น.\nรับเงินสำเร็จ\n1,000.00 บาท",
+            sender = "สมชาย ใจดี",
+            receiver = "วีโรจน์ เฟื่องสินธ์",
+            ownerNames = emptyList(),
+            isMerchantQr = false,
+            lines = listOf("K+", "24 พ.ย. 69 18:07 น.", "รับเงินสำเร็จ", "1,000.00 บาท"),
+        )
+
+        assertEquals(RecordKind.INCOME, result.kind)
+        assertEquals(listOf("รับเงินสำเร็จ"), result.evidence.filter { it.startsWith("in") }.map { it.removePrefix("in:") })
+        assertTrue(result.evidence.none { it.startsWith("out~") })
+    }
+
+    @Test
+    fun `a payment slip does not gain a phantom income phrase`() {
+        val result = DirectionClassifier.classify(
+            text = "ชำระเงินสำเร็จ\n500.00 บาท",
+            sender = null,
+            receiver = "ร้านค้า",
+            ownerNames = emptyList(),
+            isMerchantQr = false,
+            lines = listOf("ชำระเงินสำเร็จ", "500.00 บาท"),
+        )
+
+        assertEquals(RecordKind.SPENDING, result.kind)
+        assertTrue(result.evidence.none { it.startsWith("in~") })
+    }
+
+    @Test
     fun `a garbled title still counts as the bank wording`() {
         // Real KBank slip: ML Kit read the title `โอนเงินสำเร็จ` as `โดนเงินสำเร็จ` — one character
         // off — so the exact list did not match and the slip stayed UNKNOWN.

@@ -81,6 +81,24 @@ class PartyExtractorTest {
     }
 
     @Test
+    fun `a bill slip names the receiver account holder`() {
+        // SCB bill slip: the shop is in the product parentheses, and the receiver account holder is
+        // printed under a `ชื่อบัญชี` label. The label line itself must never become the name.
+        val result = PartyExtractor.extract(
+            listOf(
+                "จ่ายเงินสำเร็จ",
+                "จาก",
+                "XXX-X-X2914-X",
+                "SCB มณี SHOP (แดฟโฟดิล เบฟแอนด์เบคส์)",
+                "ชื่อบัญชี : ชิงชัย เมฆทิพย์พาชัย",
+                "Biller ID : 010753600010286",
+            ),
+        )
+
+        assertEquals("ชิงชัย เมฆทิพย์พาชัย", result.receiver.value)
+    }
+
+    @Test
     fun `a page that already prints a party name needs no recovery`() {
         // Masked account at index 2, name directly above it: the extractor finds the sender.
         assertFalse(
