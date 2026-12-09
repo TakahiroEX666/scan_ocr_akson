@@ -32,8 +32,10 @@ object PartyExtractor {
 
     /** Words that can never be a person or a shop. */
     val NAME_REJECT = listOf(
-        "ธนาคาร", "bank", "promptpay", "พร้อมเพย์", "kbank", "k plus", "kplus", "scb", "ktb",
+        "ธนาคาร", "bank", "kbank", "k plus", "kplus", "scb", "ktb",
         "ttb", "bbl", "krungthai", "krungsri", "gsb", "baac", "dime", "oime", "make",
+        // Labels the wallet apps print above an account; `ผู้ให้บริการ` was taken as a sender.
+        "ผู้ให้บริการ", "ผู้รับบริการ", "service provider",
         "scan for", "scan to verify", "verify slip", "ตรวจสอบสลิป", "สแกนเพื่อตรวจสอบ",
         // QR captions printed under the code on SCB/KBank slips: they are never the payee.
         "สแกนคิวอาร์โค้ด", "ตรวจสอบสถานะ", "เพื่อตรวจสอบ", "ผู้รับเงินสามารถสแกน",
@@ -146,7 +148,7 @@ object PartyExtractor {
                 ?: accountName.takeUnless { it.isEmpty }
                 ?: merchant,
             lines,
-        ).let { trimDescriptiveParenthetical(it) }
+        )
         val (receiverField, channelField) = withChannel(receiverCandidate, lines)
         val senderField = enrichWithMarks(
             labelledSender.takeUnless { it.isEmpty } ?: positionalSender ?: TextField.EMPTY,
@@ -250,6 +252,12 @@ object PartyExtractor {
         }
         return if (best == value) field else field.copy(value = best)
     }
+
+    /** Labels of reference/id lines, which are never a party (`รหัสอ้างอิง: 20`). */
+    private val ID_LABELS = listOf(
+        "รหัสอ้างอิง", "เลขที่อ้างอิง", "รหัสธุรกรรม", "รหัสร้านค้า", "รหัสลูกค้า",
+        "เลขที่รายการ", "biller id", "siller id", "transaction id", "reference",
+    )
 
     /** Short Latin logo tokens (`QKe`) are never names. */
     private const val LOGO_MAX_LENGTH = 4
@@ -415,29 +423,6 @@ object PartyExtractor {
     }
 
     /**
-     * Drops a parenthetical that describes the *bill*, not the merchant.
-     *
-     * 064025 printed `ถุงเงิน (การรถไฟแห่งประเทศไทยรายได้…)`: ถุงเงิน is the wallet the money went to
-     * and the brackets say who the bill is for. A merchant's own branch inside brackets
-     * (`ร้านน้องหอมจัง(ร้านกิ๊ฟก๊อฟ์ บาร์เบอร์)`) is kept, so only known descriptive words trigger it.
-     */
-    internal fun trimDescriptiveParenthetical(field: TextField): TextField {
-        val value = field.value ?: return field
-        val open = value.indexOf('(')
-        if (open <= 0) return field
-        val inside = value.substring(open + 1)
-        if (DESCRIPTIVE_PAREN_MARKERS.none { ThaiText.containsFolded(inside, it) }) return field
-        val head = value.substring(0, open).trim()
-        return if (head.count { it.isLetter() } >= 2) field.copy(value = head) else field
-    }
-
-    /** Words inside brackets that describe the bill or the authority behind it. */
-    private val DESCRIPTIVE_PAREN_MARKERS = listOf(
-        "การรถไฟ", "ประเทศไทย", "ประเทสไทย", "รายได้", "การไฟฟ้า", "การประปา", "ค่าบริการ",
-        "ค่าสินค้า", "ใบเสร็จ", "เลขที่", "อ้างอิง",
-    )
-
-    /**
      * Splits a receiver that is really a payment rail into merchant + channel.
      *
      * `ไปยัง LINE Pay` is the rail; the merchant behind it (`บริษัท วงใน มีเดีย จำกัด`) is the actual
@@ -500,6 +485,13 @@ object PartyExtractor {
         if (looksLikeMask(normalized)) return null
         if (MASKED_ACCOUNT.containsMatchIn(normalized)) return null
         if (PHONE.containsMatchIn(normalized)) return null
+        // A reference/id line is never a name: 063953 took `รหัสอ้างอิง: 20` as its sender because
+        // only two digits followed the label.
+        if (ThaiText.containsAnyWord(normalized, ID_LABELS)) return null
+        // `(EWO1)` is a product code in brackets, printed under the real receiver line; it is not a
+        // name on its own. Brackets that belong to a printed name (`TUNGNGERN (SAKYAI)`) stay.
+        val outsideParens = normalized.replace(Regex("""\([^)]*\)"""), " ")
+        if (outsideParens.count { it.isLetter() } < 2) return null
         // Characters a printed name never carries, but OCR junk does: a strip sweep that straddles
         // two printed lines produced `เอคจลากร9+.an`.
         if (normalized.any { it in JUNK_CHARS }) return null
@@ -533,12 +525,22 @@ object PartyExtractor {
         // A line that is nothing but punctuation / bullets carries no name.
         val letters = normalized.count { it.isLetter() }
         if (letters < 2) return null
-        // Long digit runs are account or reference lines. Five, not eight: the strip sweep produced
-        // `3/58-X2914-x` (six digits) that passed the name rules and became a payee candidate.
-        if (ThaiText.digitsOnly(normalized).length >= 5) return null
+        // Long digit runs are account or reference lines. A shop name may carry a terminal number
+        // (`LAWSON1O8 P3576 -MRT KLON`), so digits alone only reject a line that has few letters.
+        if (ThaiText.digitsOnly(normalized).length >= 5 &&
+            normalized.count { it.isLetter() } < 8
+        ) {
+            return null
+        }
+        // A Latin token with digits and no spaces is a code (`nLVK9krqo8`), not a printed name.
+        if (normalized.none { it == ' ' } && normalized.any { it.isDigit() } &&
+            normalized.none { ThaiText.isThai(it) }
+        ) {
+            return null
+        }
 
         val confidence = if (ThaiText.hasThai(normalized)) 0.75f else 0.55f
-        val display = stripHonorific(normalized).trimEnd(' ', '*', '•')
+        val display = ThaiCorrections.apply(stripHonorific(normalized).trimEnd(' ', '*', '•'))
         if (display.count { it.isLetter() } < 2) return null
         return TextField(
             value = display,

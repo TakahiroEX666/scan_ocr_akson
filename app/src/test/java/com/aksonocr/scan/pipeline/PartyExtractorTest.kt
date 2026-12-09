@@ -107,22 +107,44 @@ class PartyExtractorTest {
     }
 
     @Test
-    fun `a descriptive parenthetical is dropped from a merchant`() {
-        // 064025: `ถุงเงิน` is the wallet the money went to; the brackets describe the bill.
-        val bill = TextField(
-            "ถุงเงิน (การรถไฟแห่งประเทศไทยราย ได้TOM3AIRPORT)",
-            Provenance(FieldSource.MASKED_ANCHOR, 0.75f, 0),
-        )
-        assertEquals("ถุงเงิน", PartyExtractor.trimDescriptiveParenthetical(bill).value)
-        // A merchant's own branch inside brackets is part of its name and must survive.
-        val branch = TextField(
-            "ร้านน้องหอมจัง(ร้านกิ๊ฟก๊อฟ์ บาร์เบอร์)",
-            Provenance(FieldSource.MASKED_ANCHOR, 0.75f, 0),
-        )
+    fun `a shop name with a terminal number survives`() {
+        // 064012 prints `LAWSON1O8 P3576 -MRT KLON`: a store name plus an EDC terminal id.
         assertEquals(
-            "ร้านน้องหอมจัง(ร้านกิ๊ฟก๊อฟ์ บาร์เบอร์)",
-            PartyExtractor.trimDescriptiveParenthetical(branch).value,
+            "LAWSON1O8 P3576 -MRT KLON",
+            PartyExtractor.cleanedName("LAWSON1O8 P3576 -MRT KLON", 0)?.value,
         )
+    }
+
+    @Test
+    fun `a reference line is never a party`() {
+        // 063953 filed `รหัสอ้างอิง: 20` as its sender because only two digits followed the label.
+        assertNull(PartyExtractor.cleanedName("รหัสอ้างอิง: 20", 0))
+        assertNull(PartyExtractor.cleanedName("รหัสธุรกรรม : APIC1775540036367NXZ", 0))
+    }
+
+    @Test
+    fun `a latin code with digits is not a name`() {
+        // 064009's payee was `nLVK9krqo8` — a code, not the printed merchant.
+        assertNull(PartyExtractor.cleanedName("nLVK9krqo8", 0))
+    }
+
+    @Test
+    fun `brackets stay part of a printed receiver name`() {
+        // The rule the user set: keep the receiver exactly as printed, brackets included.
+        assertEquals("TUNGNGERN (SAKYAI)", PartyExtractor.cleanedName("TUNGNGERN (SAKYAI)", 0)?.value)
+    }
+
+    @Test
+    fun `a bracketed product code is never the payee`() {
+        // `(EWO1)` is printed under the real receiver line and used to be picked as the payee.
+        assertNull(PartyExtractor.cleanedName("(EWO1)", 0))
+    }
+
+    @Test
+    fun `observed vowel confusions in names are corrected`() {
+        assertEquals("วิโรจน์", PartyExtractor.cleanedName("วิโรจุน์", 0)?.value)
+        assertEquals("ชาโลม อินช้อย", PartyExtractor.cleanedName("ชาโลม อิบช้อย", 0)?.value)
+        assertEquals("ฐิติรัตน์ ไชยทิศ", PartyExtractor.cleanedName("จิติรัตน์ ไชยทิศ", 0)?.value)
     }
 
     @Test
