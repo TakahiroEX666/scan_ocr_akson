@@ -117,7 +117,13 @@ object PartyExtractor {
                 // Every KTB slip prints its own bank name above the account, and OCR garbles it
                 // (`กรุปโทย`, `ธ.กสิกรไทยทร`). A bank is never the sender.
                 if (Banks.looksLikeBankName(line)) return@firstNotNullOfOrNull null
-                cleanedName(line, index)
+                val candidate = cleanedName(line, index)
+                // A name has three letters at least: `CB.` (the SCB logo) and `Eส` do not.
+                if (candidate == null || candidate.value.orEmpty().count { it.isLetter() } < 3) {
+                    null
+                } else {
+                    candidate
+                }
             }
 
         val positionalReceiver = if (masked.size >= 2) {

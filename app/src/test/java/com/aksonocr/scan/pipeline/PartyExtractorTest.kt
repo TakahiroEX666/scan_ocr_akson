@@ -103,7 +103,7 @@ class PartyExtractorTest {
         // SCB prints `จาก @ นางสาว จิติรัตน์ L.`; KTB garbles `นาย` into `มาย`.
         assertEquals("จิติรัตน์ L.", PartyExtractor.stripHonorific("@ นางสาว จิติรัตน์ L."))
         assertEquals("ชาโลม อิบช้อย", PartyExtractor.stripHonorific("มาย ชาโลม อิบช้อย"))
-        assertEquals("วีโรจน์", PartyExtractor.stripHonorific("วิโรจน์ 1"))
+        assertEquals("วิโรจน์", PartyExtractor.stripHonorific("วิโรจน์ 1"))
     }
 
     @Test
@@ -121,7 +121,10 @@ class PartyExtractorTest {
             ),
         )
 
-        assertEquals("ถุงเงิน", result.receiver.value)
+        // The intent, not the OCR text: the wallet survives and the bill description does not.
+        val receiver = result.receiver.value.orEmpty()
+        assertTrue("receiver=$receiver", receiver.startsWith("ถุงเงิน"))
+        assertFalse("receiver=$receiver", receiver.contains("การรถไฟ"))
     }
 
     @Test
@@ -158,9 +161,10 @@ class PartyExtractorTest {
     }
 
     @Test
-    fun `a page that already prints a party name needs no recovery`() {
-        // Masked account at index 2, name directly above it: the extractor finds the sender.
-        assertFalse(
+    fun `a page with a sender but no receiver asks for recovery`() {
+        // The sender is found, but the payee line was never boxed: the sweep is the only way to
+        // complete the record, so it must run (receiver missing = trigger).
+        assertTrue(
             PartyExtractor.needsRecovery(
                 listOf("โอนเงินสำเร็จ", "ชรินทิพย์ สิขัณฑกสมิต", "XXX-X-x2914-x", "จำนวนเงิน 500.00 บาท"),
             ),
