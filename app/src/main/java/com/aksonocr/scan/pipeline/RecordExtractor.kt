@@ -249,7 +249,7 @@ object RecordExtractor {
      * Matched on the label's own text, never on "any short word to the left", so a reference id or
      * a shop name cannot label a number as the amount.
      */
-    private fun hasLabelOnSameRow(page: PageArtifact, index: Int): Boolean {
+    internal fun hasLabelOnSameRow(page: PageArtifact, index: Int): Boolean {
         val target = page.lines.getOrNull(index)?.box ?: return false
         for ((otherIndex, line) in page.lines.withIndex()) {
             if (otherIndex == index) continue

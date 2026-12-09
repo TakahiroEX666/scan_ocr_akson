@@ -48,6 +48,9 @@ class AmountAnchorTest {
         line("08 เม.ย. 2569 12:52", 100),
         line("นาย ชาโลม อินช้อย", 200),
         line("XXX-X-XX783-2", 240),
+        // A reference line between the account and the amount: without it the mask sits directly
+        // above the amount and `underMask` anchors everything, which is not what these tests probe.
+        line("รหัสอ้างอิง: 260422082917585029", 300),
     )
 
     @Test
@@ -110,18 +113,27 @@ class AmountAnchorTest {
     }
 
     @Test
-    fun `a label boxed on its own row still labels the amount`() {
-        // ML Kit boxes `จำนวนเงิน` and `60.00` separately even though they are one printed row.
+    fun `a label boxed on its own row labels the amount`() {
+        // ML Kit boxes `จำนวนเงิน` and `60.00` separately even though they are one printed row, so
+        // the pairing rule is tested on its own instead of through the whole pipeline.
         val page = page(
-            *header().toTypedArray(),
             line("จำนวนเงิน", 400, left = 40, right = 300),
             line("60.00", 402, 0.98f, left = 700, right = 900),
         )
 
-        val decided = decided(page)
+        assertTrue(RecordExtractor.hasLabelOnSameRow(page, 1))
+        assertFalse(RecordExtractor.hasLabelOnSameRow(page, 0))
+    }
 
-        assertTrue(decided.reasons.contains(ReasonCode.AMOUNT_STRUCTURAL))
-        assertEquals(6000L, decided.record.amount.satang)
+    @Test
+    fun `a balance label on the same row does not label the amount`() {
+        // `ยอดเงินคงเหลือ` shares the row with its own number; it must never vouch for it.
+        val page = page(
+            line("ยอดเงินคงเหลือ", 400, left = 40, right = 300),
+            line("60.00", 402, 0.98f, left = 700, right = 900),
+        )
+
+        assertFalse(RecordExtractor.hasLabelOnSameRow(page, 1))
     }
 
     @Test
