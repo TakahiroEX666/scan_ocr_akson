@@ -95,6 +95,9 @@ object DirectionClassifier {
         return hits.toList()
     }
 
+    /** True when [name] is one of the owner's names (the sender check in [SafetyGate]). */
+    fun matchesOwnerName(name: String?, ownerNames: List<String>): Boolean =
+        matchesOwner(name, ownerNames)
     fun classify(
         text: String,
         sender: String?,

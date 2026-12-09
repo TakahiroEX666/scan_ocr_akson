@@ -62,6 +62,8 @@ object PartyExtractor {
         val receiver: TextField = TextField.EMPTY,
         val accountLast4: TextField = TextField.EMPTY,
         val merchantName: TextField = TextField.EMPTY,
+        /** The payment rail, when the receiver was one (`LINE Pay`); the receiver is the merchant. */
+        val channel: TextField = TextField.EMPTY,
     )
 
     fun extract(lines: List<String>): Result {
@@ -92,11 +94,14 @@ object PartyExtractor {
         }
 
         if (masked.isEmpty()) {
+            val candidate = labelledReceiver.takeUnless { it.isEmpty }
+                ?: accountName.takeUnless { it.isEmpty }
+                ?: merchant
+            val (receiverField, channelField) = withChannel(candidate, lines)
             return Result(
                 sender = labelledSender,
-                receiver = labelledReceiver.takeUnless { it.isEmpty }
-                    ?: accountName.takeUnless { it.isEmpty }
-                    ?: merchant,
+                receiver = receiverField,
+                channel = channelField,
                 merchantName = merchant,
             )
         }
@@ -126,19 +131,19 @@ object PartyExtractor {
                 }
         }
 
+        val receiverCandidate = completeWrappedName(
+            labelledReceiver.takeUnless { it.isEmpty }
+                ?: positionalReceiver
+                ?: accountName.takeUnless { it.isEmpty }
+                ?: merchant,
+            lines,
+        )
+        val (receiverField, channelField) = withChannel(receiverCandidate, lines)
+
         return Result(
             sender = labelledSender.takeUnless { it.isEmpty } ?: positionalSender ?: TextField.EMPTY,
-            // `ชื่อบัญชี` is an explicit label, but the positional scan would otherwise return the
-            // whole label line (`ชื่อบัญชี : ชิงชัย …`) as the name; [cleanedName] now rejects such
-            // lines, so the order below keeps the positional evidence first and falls back to the
-            // labelled account holder only when nothing else names the receiver.
-            receiver = completeWrappedName(
-                labelledReceiver.takeUnless { it.isEmpty }
-                    ?: positionalReceiver
-                    ?: accountName.takeUnless { it.isEmpty }
-                    ?: merchant,
-                lines,
-            ),
+            receiver = receiverField,
+            channel = channelField,
             // The first mask whose digits were read: a garbled mask still marks the position but
             // cannot name an account (SCB prints the sender mask as `S-ZZ9XXX-XXX`).
             accountLast4 = masked.firstOrNull { it.second != null }?.let { entry ->
@@ -199,7 +204,8 @@ object PartyExtractor {
      * Real example from the strip sweep: `เอคจลากร9+.an` — a crop that caught the end of one line
      * and the start of the next.
      */
-    private const val JUNK_CHARS = "+<>=|[]{}%^~*_"
+    /** Punctuation that shows up in OCR junk and never in a printed Thai name. */
+    private const val JUNK_CHARS = "+<>=|[]{}%^~_"
 
     /** Longer lines are sentences, so the loose status match is not applied to them. */
     private const val MAX_STATUS_LINE_LENGTH = 32
@@ -248,6 +254,47 @@ object PartyExtractor {
         "ชื่อบัญชีผู้รับ", "ชื่อบัญชี", "account name",
     )
 
+    /**
+     * Payment rails: printed as the receiver, but the money goes to the merchant behind them.
+     *
+     * Real case 063917: `ไปยัง LINE Pay` with `บริษัท วงใน มีเดีย จำกัด` printed lower down. The
+     * payee must be the merchant — LINE Pay is how the money travelled, not where it landed.
+     */
+    val PAYMENT_CHANNELS = listOf(
+        "line pay", "linepay", "rabbit line pay", "truemoney", "true money", "shopee pay",
+        "shopeepay", "airpay", "2c2p", "pay solutions", "omise", "omisego",
+    )
+
+    /** True when [name] is a payment rail rather than a merchant. */
+    fun isPaymentChannel(name: String?): Boolean {
+        if (name.isNullOrBlank()) return false
+        return PAYMENT_CHANNELS.any { ThaiText.containsFolded(name, it) }
+    }
+
+    /**
+     * The merchant company printed behind a payment rail (`บริษัท วงใน มีเดีย จำกัด`).
+     *
+     * Only lines that name a company are accepted, so a logo (`M`) or a product code
+     * (`FOOD_ORDER`) cannot become the payee.
+     */
+    fun merchantBehindChannel(lines: List<String>): TextField {
+        for ((index, rawLine) in lines.withIndex()) {
+            val line = ThaiText.normalize(rawLine)
+            if (line.isEmpty()) continue
+            val company = COMPANY_MARKERS.any { ThaiText.containsFolded(line, it) }
+            if (!company) continue
+            if (Banks.isBankName(line)) continue
+            val cleaned = cleanedName(line, index) ?: continue
+            if (cleaned.value != null) return cleaned
+        }
+        return TextField.EMPTY
+    }
+
+    /** Words that mark a printed company name (the merchant behind a payment rail). */
+    private val COMPANY_MARKERS = listOf(
+        "บริษัท", "จำกัด", "บมจ", "บจก", "ห้างหุ้นส่วน", "co.,ltd", "co., ltd", "co ltd", "company",
+    )
+
     /** The shop inside `PRODUCT (shop name)`, if the page prints one. */    fun merchantPayee(lines: List<String>): TextField {
         for ((index, rawLine) in lines.withIndex()) {
             val line = ThaiText.normalize(rawLine)
@@ -294,6 +341,19 @@ object PartyExtractor {
     }
 
     /**
+     * Splits a receiver that is really a payment rail into merchant + channel.
+     *
+     * `ไปยัง LINE Pay` is the rail; the merchant behind it (`บริษัท วงใน มีเดีย จำกัด`) is the actual
+     * destination and belongs in the payee slot. When the slip prints no merchant, the rail stays as
+     * both, so nothing is invented.
+     */
+    private fun withChannel(receiver: TextField, lines: List<String>): Pair<TextField, TextField> {
+        if (!isPaymentChannel(receiver.value)) return receiver to TextField.EMPTY
+        val company = merchantBehindChannel(lines)
+        return if (company.isEmpty) receiver to receiver else company to receiver
+    }
+
+    /**
      * True when the page yielded **no party line at all** — the condition for the strip-sweep
      * recovery.
      *
@@ -304,7 +364,14 @@ object PartyExtractor {
      */
     fun needsRecovery(lines: List<String>): Boolean {
         val result = extract(lines)
-        return result.sender.isEmpty && result.receiver.isEmpty && result.merchantName.isEmpty
+        // The sender is mandatory (the app checks the slip belongs to the phone's owner), and the
+        // lab proved the name is almost always *printed* but not boxed: on 063921 the payer block
+        // read as `D`/`C5`, on 063924 the `จาก` label was read while the name under it was not. So
+        // a missing sender is itself the trigger — waiting for a label missed both.
+        if (result.sender.isEmpty) return true
+        // A payment rail with no merchant behind it yet: the sweep may still find the company.
+        if (isPaymentChannel(result.receiver.value) && merchantBehindChannel(lines).isEmpty) return true
+        return result.receiver.isEmpty && result.merchantName.isEmpty
     }
 
     /**
@@ -369,7 +436,7 @@ object PartyExtractor {
         if (ThaiText.digitsOnly(normalized).length >= 5) return null
 
         val confidence = if (ThaiText.hasThai(normalized)) 0.75f else 0.55f
-        val display = stripHonorific(normalized)
+        val display = stripHonorific(normalized).trimEnd(' ', '*', '•')
         if (display.count { it.isLetter() } < 2) return null
         return TextField(
             value = display,
@@ -382,10 +449,10 @@ object PartyExtractor {
      * `นางสาว พรทิพย์ งามอารมย์`. Longest first: `นางสาว` must win over `นาง`.
      */
     fun stripHonorific(text: String): String {
-        val trimmed = text.trim()
+        val trimmed = text.trim().trimEnd(' ', '*', '•')
         for (honorific in HONORIFICS) {
             if (!trimmed.lowercase().startsWith(honorific)) continue
-            val rest = trimmed.substring(honorific.length).trimStart(' ', '.', '\t')
+            val rest = trimmed.substring(honorific.length).trimStart(' ', '.', '\t').trimEnd(' ', '*', '•')
             if (rest.count { it.isLetter() } >= 2) return rest
         }
         return trimmed

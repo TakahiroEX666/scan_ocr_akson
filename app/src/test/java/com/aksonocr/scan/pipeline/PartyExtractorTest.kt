@@ -125,6 +125,40 @@ class PartyExtractorTest {
     }
 
     @Test
+    fun `a payment rail is the channel and the merchant behind it is the payee`() {
+        // Real SCB bill slip 063917: the money went to Wongnai Media through LINE Pay.
+        val result = PartyExtractor.extract(
+            listOf(
+                "จ่ายบิลสำเร็จ",
+                "19 เม.ย. 2569 - 12:20",
+                "รหัสอ้างอิง: 202604193DxGOr7GAfyLOhsTR",
+                "าย ชาโลม อ.",
+                "Z-6LOXXX-XXX",
+                "LINE Pay",
+                "Biller ID : 013555400922078",
+                "จำนวนเงิน",
+                "164.00",
+                "บริษัท วงใน มีเดีย จำกัด",
+                "FOOD_ORDER",
+            ),
+        )
+
+        assertEquals("บริษัท วงใน มีเดีย จำกัด", result.receiver.value)
+        assertEquals("LINE Pay", result.channel.value)
+    }
+
+    @Test
+    fun `a payment rail with no merchant printed stays as both`() {
+        // Nothing is invented: with no company on the page the rail is what the slip says.
+        val result = PartyExtractor.extract(
+            listOf("จาก", "XXX-X-X2914-X", "LINE Pay", "จำนวนเงิน", "100.00"),
+        )
+
+        assertEquals("LINE Pay", result.receiver.value)
+        assertEquals("LINE Pay", result.channel.value)
+    }
+
+    @Test
     fun `a footer line does not count as a party`() {
         // `ขอบคุณที่ใช้บริการ` is name-like on its own; it must not satisfy the extractor, or the
         // strip sweep would be skipped on exactly the slips that need it.
@@ -133,6 +167,13 @@ class PartyExtractorTest {
                 listOf("XXX-X-x2914-x", "1 ธ.ค. 69 19:48 น.", "ขอบคุณที่ใช้บริการ"),
             ),
         )
+    }
+
+    @Test
+    fun `a name masked with asterisks keeps its letters`() {
+        // KTB prints `นาย วีโรจน์ เ * * *`; the asterisks are a privacy mask, not junk.
+        assertEquals("วีโรจน์ เ", PartyExtractor.stripHonorific("นาย วีโรจน์ เ * * *"))
+        assertEquals("วีโรจน์ เ", PartyExtractor.cleanedName("นาย วีโรจน์ เ * * *", 0)?.value)
     }
 
     @Test

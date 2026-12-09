@@ -68,7 +68,7 @@ object FinancePipeline {
                     lineConfidences = entries.map { it.second },
                     fallbackDateIso = fallbackDateIso,
                 )
-                listOf(SafetyGate.decide(draft, normalized, qrParse, todayIso))
+                listOf(SafetyGate.decide(draft, normalized, qrParse, todayIso, ownerNames = ownerNames))
             }
 
             DocType.RECEIPT -> {
@@ -78,7 +78,16 @@ object FinancePipeline {
                     ownerNames = ownerNames,
                     fallbackDateIso = fallbackDateIso,
                 )
-                listOf(SafetyGate.decide(draft, normalized, qrParse, todayIso, isReceipt = true))
+                listOf(
+                    SafetyGate.decide(
+                        draft,
+                        normalized,
+                        qrParse,
+                        todayIso,
+                        isReceipt = true,
+                        ownerNames = ownerNames,
+                    ),
+                )
             }
 
             DocType.STATEMENT -> statementRecords(
@@ -110,7 +119,7 @@ object FinancePipeline {
                         lineConfidences = entries.map { it.second },
                         fallbackDateIso = fallbackDateIso,
                     )
-                    val decidedRecord = SafetyGate.decide(draft, normalized, qrParse, todayIso)
+                    val decidedRecord = SafetyGate.decide(draft, normalized, qrParse, todayIso, ownerNames = ownerNames)
                     listOf(
                         decidedRecord.copy(
                             decision = Decision.DRAFT,
@@ -177,7 +186,7 @@ object FinancePipeline {
                 lineConfidences = entries.map { it.second },
                 fallbackDateIso = fallbackDateIso,
             )
-            return listOf(SafetyGate.decide(draft, page, qrParse, todayIso))
+            return listOf(SafetyGate.decide(draft, page, qrParse, todayIso, ownerNames = ownerNames))
         }
         return rows.mapIndexed { index, row ->
             val draft = RecordExtractor.slipRecord(
@@ -190,7 +199,7 @@ object FinancePipeline {
                 index = index,
                 fallbackDateIso = fallbackDateIso,
             )
-            SafetyGate.decide(draft, page, qrParse, todayIso)
+            SafetyGate.decide(draft, page, qrParse, todayIso, ownerNames = ownerNames)
         }
     }
 

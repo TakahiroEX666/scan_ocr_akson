@@ -19,6 +19,8 @@ data class ExpectedRecord(
     val dateIso: String? = null,
     val kind: String? = null,
     val payee: String? = null,
+    /** The slip's sender (payer); mandatory in the gate, so it is scored like the payee. */
+    val sender: String? = null,
     val ref: String? = null,
     /** `AUTO_OK` / `DRAFT` / `REJECT`, when the decision itself is under test. */
     val decision: String? = null,

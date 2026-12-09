@@ -170,6 +170,26 @@ Bitmap ──► buildDetectionInput (ROI/realtime, upscale ≤1600)
 
 **ค้าง**: ถ้า 2 แถบอ่านไม่ตรงกัน (< 0.90) → ยัง DRAFT โดยดีไซน์ (ไม่ใช่บั๊ก)
 
+## 11. ข้อกำหนดใหม่: sender บังคับ + payee ต้องเป็นปลายทางจริง (user สั่ง)
+
+**Sender เว้นไม่ได้**: ใช้เทียบกับชื่อเจ้าของเครื่อง เพื่อกัน "สลิปของคนอื่น"
+- `ReasonCode.SENDER_MISSING` → **blocker** (สลิปที่ไม่พิมพ์ชื่อผู้โอน → DRAFT)
+- `ReasonCode.SENDER_NOT_OWNER` → **blocker** เมื่อ `ownerNames` ไม่ว่างและไม่ตรงกับ sender
+- `SafetyGate.decide(..., ownerNames = …)` — `FinancePipeline` ส่งให้ทั้ง 5 call site (slip/receipt/statement)
+- Lab: `ExpectedRecord.sender` + `LabRunner.compareText("sender", …)` ⇒ วัดผลได้แล้ว
+- ⚠️ ใน Lab: ถ้าใส่ owner name ไว้ **ต้องเป็นชื่อเจ้าของสลิป (ชาโลม อินช้อย)** ไม่งั้นทุกใบจะ SENDER_NOT_OWNER
+
+**จอกับของจริง (063917)**: `ไปยัง LINE Pay` คือ payment rail — ปลายทางคือ `บริษัท วงใน มีเดีย จำกัด`
+- `PartyExtractor.PAYMENT_CHANNELS` + `merchantBehindChannel()` → payee = บริษัท, `channel = LINE Pay`
+- `RecordDraft.channel` (ใหม่) เพื่อไม่ให้ข้อมูลหาย
+
+**บักที่เจอจากข้อมูล**: `JUNK_CHARS` เคยมี `*` → ชื่อ `นายชาโลม อ*` (สลิป KTB ปิดบังด้วยดอกจัน) ถูกตัดทิ้งทั้งค่า ⇒ เอา `*` ออก
+และ `stripHonorific` ตัดดอกจันท้ายชื่อออกดัวย
+
+**Trigger ของ strip-sweep (แก้แล้ว)**: เดิมต้องมี label `จาก` — แต่ในแล็บ label อ่านไม่เจอ
+หรือชื่อไม่ถูก box เลย (063921 อ่านได้ `D`/`C5`, 063924 อ่าน `จาก` ได้แต่ชื่อไม่มา)
+⇒ **sender ว่าง = trigger เสมอ** (ไม่ต้องรอ label)
+
 **บันทึกจากการตรวจซ้ำ**: ตั้ง 0.82 ครั้งแรก — พลาด เพราะข้อความจริง (`โดนเงินสำเร็จ` ที่ `สำเร็จ` เพี้ยนเป็น `สำเร็จ`) ได้แค่ **0.818** ⇒ ลดเป็น **0.75** หลังวัดการกระจายของทั้งคอร์ปัส (154 บรรทัด)
 **นิยามผ่านของสลิป**: ทุกใบได้ amount/date/payee/ref/kind ถูก + decision ตรง golden + unsafe = 0 +
 lineRecall ≥ 0.9 (ต้องมี `expect.lines[]`) + คอร์ปัส ≥ 30 ใบ ครอบทุกธนาคารที่มี profile

@@ -86,6 +86,15 @@ enum class ReasonCode {
      * opinion, like `AMOUNT_CONFIRMED`, so the record may auto-import.
      */
     PAYEE_CONFIRMED,
+    /**
+     * The slip printed no sender (payer) name at all.
+     *
+     * The sender is what lets the app check that the slip belongs to the person holding the phone,
+     * so a slip without it is never auto-imported (`docs/STATUS.md`).
+     */
+    SENDER_MISSING,
+    /** The slip's sender is none of the owner's own names — probably someone else's slip. */
+    SENDER_NOT_OWNER,
     REF_MISSING,
     DIRECTION_CONFIRMED,
     /** The slip printed no wording, but the payee is a business: money went out. */
@@ -189,6 +198,13 @@ data class RecordDraft(
     val timeText: TextField = TextField.EMPTY,
     val payee: TextField = TextField.EMPTY,
     val sender: TextField = TextField.EMPTY,
+    /**
+     * The payment rail printed as the receiver (`LINE Pay`, `TrueMoney`), when there was one.
+     *
+     * Kept next to the payee because the merchant behind the rail is the real destination: a bill
+     * slip pays `บริษัท วงใน มีเดีย จำกัด` **through** LINE Pay, and the ledger needs both.
+     */
+    val channel: TextField = TextField.EMPTY,
     val ref: TextField = TextField.EMPTY,
     val memo: TextField = TextField.EMPTY,
     val accountLast4: TextField = TextField.EMPTY,

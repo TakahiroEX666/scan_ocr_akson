@@ -173,6 +173,7 @@ object RecordExtractor {
                 ?: parties.merchantName.takeUnless { it.isEmpty }
                 ?: TextField.EMPTY,
             sender = parties.sender,
+            channel = parties.channel,
             ref = ref,
             memo = findMemo(lines),
             accountLast4 = parties.accountLast4,

@@ -31,6 +31,8 @@ object SafetyGate {
         qrParse: QrParse,
         todayIso: String,
         isReceipt: Boolean = false,
+        /** The phone owner's own names; a slip whose sender matches none of them is theirs to check. */
+        ownerNames: List<String> = emptyList(),
     ): DecidedRecord {
         val reasons = LinkedHashSet<ReasonCode>()
         val blockers = ArrayList<ReasonCode>()
@@ -92,6 +94,20 @@ object SafetyGate {
                 // Two independent strips read the same text: a second opinion, not a guess.
                 ENGINE_STRIP_CONFIRMED -> reasons += ReasonCode.PAYEE_CONFIRMED
             }
+        }
+
+        // ---- sender
+        // Mandatory. The app checks the slip's sender against the phone owner's own name, which is
+        // how a slip that is not yours is caught; a slip with no sender at all cannot be checked and
+        // must be reviewed.
+        if (draft.sender.isEmpty) {
+            reasons += ReasonCode.SENDER_MISSING
+            blockers += ReasonCode.SENDER_MISSING
+        } else if (ownerNames.isNotEmpty() &&
+            !DirectionClassifier.matchesOwnerName(draft.sender.value, ownerNames)
+        ) {
+            reasons += ReasonCode.SENDER_NOT_OWNER
+            blockers += ReasonCode.SENDER_NOT_OWNER
         }
 
         // ---- date

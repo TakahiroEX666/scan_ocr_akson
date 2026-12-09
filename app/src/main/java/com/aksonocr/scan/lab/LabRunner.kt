@@ -155,6 +155,8 @@ class LabRunner(
             compareText("date", exp.dateIso, record?.dateIso?.value)?.let { fields += it }
             compareText("kind", exp.kind, record?.kind?.name)?.let { fields += it }
             comparePayee("payee", exp.payee, record?.payee?.value)?.let { fields += it }
+            // The sender is mandatory now, so it is scored: a missing sender is a failing detail.
+            compareText("sender", exp.sender, record?.sender?.value)?.let { fields += it }
             compareText("ref", exp.ref, record?.ref?.value)?.let { fields += it }
             compareText("decision", exp.decision, decided?.decision?.name)?.let { fields += it }
         }
@@ -243,6 +245,7 @@ class LabRunner(
                 dateIso = decided.record.dateIso.value,
                 kind = decided.record.kind.name,
                 payee = decided.record.payee.value,
+            sender = decided.record.sender.value,
                 ref = decided.record.ref.value,
                 decision = decided.decision.name,
             )

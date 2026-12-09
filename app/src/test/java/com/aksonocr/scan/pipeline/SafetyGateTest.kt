@@ -39,6 +39,8 @@ class SafetyGateTest {
         amountConfirmed = confirmed,
         dateIso = date?.let { TextField(it, Provenance(FieldSource.THAI_OCR, 0.9f, 2)) } ?: TextField.EMPTY,
         payee = payee?.let { TextField(it, Provenance(FieldSource.MASKED_ANCHOR, 0.75f, 3)) } ?: TextField.EMPTY,
+        // The sender is mandatory in the gate, so every valid slip fixture carries one.
+        sender = TextField("วีโรจน์ เฟื่องสินธ์", Provenance(FieldSource.MASKED_ANCHOR, 0.75f, 0)),
     )
 
     private fun validQr() = QrParse.Parsed(
@@ -70,6 +72,53 @@ class SafetyGateTest {
             Provenance(FieldSource.MASKED_ANCHOR, 0.75f, 0),
         ),
     )
+
+    @Test
+    fun `a slip with no sender cannot be auto imported`() {
+        // The app checks the sender against the phone owner's own name, which is how a slip that is
+        // not yours gets caught — so a slip that prints no sender has to be reviewed.
+        val decided = SafetyGate.decide(
+            draft(payee = "Corner Coffee").copy(sender = TextField.EMPTY),
+            page(),
+            validQr(),
+            TODAY,
+        )
+
+        assertTrue(decided.reasons.contains(ReasonCode.SENDER_MISSING))
+        assertEquals(Decision.DRAFT, decided.decision)
+    }
+
+    @Test
+    fun `a slip sent by someone else is a draft, not an import`() {
+        val decided = SafetyGate.decide(
+            draft(payee = "Corner Coffee").copy(
+                sender = TextField("สมชาย ใจดี", Provenance(FieldSource.MASKED_ANCHOR, 0.75f, 0)),
+            ),
+            page(),
+            validQr(),
+            TODAY,
+            ownerNames = listOf("วีโรจน์ เฟื่องสินธ์"),
+        )
+
+        assertTrue(decided.reasons.contains(ReasonCode.SENDER_NOT_OWNER))
+        assertEquals(Decision.DRAFT, decided.decision)
+    }
+
+    @Test
+    fun `a slip sent by the owner may auto import`() {
+        val decided = SafetyGate.decide(
+            draft(payee = "Corner Coffee").copy(
+                sender = TextField("วีโรจน์ เฟื่องสินธ์", Provenance(FieldSource.MASKED_ANCHOR, 0.75f, 0)),
+            ),
+            page(),
+            validQr(),
+            TODAY,
+            ownerNames = listOf("วีโรจน์ เฟื่องสินธ์"),
+        )
+
+        assertFalse(decided.reasons.contains(ReasonCode.SENDER_NOT_OWNER))
+        assertFalse(decided.reasons.contains(ReasonCode.SENDER_MISSING))
+    }
 
     @Test
     fun `a payee read twice by the two strips may auto import`() {
