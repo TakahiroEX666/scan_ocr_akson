@@ -421,7 +421,7 @@ object PartyExtractor {
      * and the brackets say who the bill is for. A merchant's own branch inside brackets
      * (`ร้านน้องหอมจัง(ร้านกิ๊ฟก๊อฟ์ บาร์เบอร์)`) is kept, so only known descriptive words trigger it.
      */
-    private fun trimDescriptiveParenthetical(field: TextField): TextField {
+    internal fun trimDescriptiveParenthetical(field: TextField): TextField {
         val value = field.value ?: return field
         val open = value.indexOf('(')
         if (open <= 0) return field

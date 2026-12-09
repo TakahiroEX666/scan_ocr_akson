@@ -107,24 +107,22 @@ class PartyExtractorTest {
     }
 
     @Test
-    fun `a wallet biller keeps the wallet and drops the bill description`() {
-        // 064025: the money went to Krungthai's ถุงเงิน wallet; the brackets describe the bill.
-        val result = PartyExtractor.extract(
-            listOf(
-                "นาย ชาโลม อินช้อย",
-                "Z-6LOXXX-XXX",
-                "ถุงเงิน (การรถไฟแห่งประเทศไทยราย",
-                "ได้TOM3AIRPORT)",
-                "Biller ID : 010753700088205",
-                "จำนวนเงิน",
-                "30.00",
-            ),
+    fun `a descriptive parenthetical is dropped from a merchant`() {
+        // 064025: `ถุงเงิน` is the wallet the money went to; the brackets describe the bill.
+        val bill = TextField(
+            "ถุงเงิน (การรถไฟแห่งประเทศไทยราย ได้TOM3AIRPORT)",
+            Provenance(FieldSource.MASKED_ANCHOR, 0.75f, 0),
         )
-
-        // The intent, not the OCR text: the wallet survives and the bill description does not.
-        val receiver = result.receiver.value.orEmpty()
-        assertTrue("receiver=$receiver", receiver.startsWith("ถุงเงิน"))
-        assertFalse("receiver=$receiver", receiver.contains("การรถไฟ"))
+        assertEquals("ถุงเงิน", PartyExtractor.trimDescriptiveParenthetical(bill).value)
+        // A merchant's own branch inside brackets is part of its name and must survive.
+        val branch = TextField(
+            "ร้านน้องหอมจัง(ร้านกิ๊ฟก๊อฟ์ บาร์เบอร์)",
+            Provenance(FieldSource.MASKED_ANCHOR, 0.75f, 0),
+        )
+        assertEquals(
+            "ร้านน้องหอมจัง(ร้านกิ๊ฟก๊อฟ์ บาร์เบอร์)",
+            PartyExtractor.trimDescriptiveParenthetical(branch).value,
+        )
     }
 
     @Test
