@@ -40,6 +40,9 @@ import com.aksonocr.scan.util.BitmapUtils
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import java.io.Closeable
 import java.text.SimpleDateFormat
@@ -250,56 +253,24 @@ class OcrRepository(
         val emptyBoxes = ArrayList<BoxArtifact>()
 
         var skippedBoxes = 0
-        for (box in linesToRead) {
-            if (box.height < MIN_DETECTED_LINE_HEIGHT || box.width < MIN_DETECTED_LINE_WIDTH) {
-                skippedBoxes++
-                continue
-            }
-
-            // 25 % above / 20 % below keeps Thai tone marks inside the crop.
-            val padded = box.paddedForRecognition(bitmap.width, bitmap.height)
-            val crop = BitmapUtils.crop(bitmap, padded)
-            if (crop == null) {
-                skippedBoxes++
-                continue
-            }
-            try {
-                // Resolved per line: if the model was re-imported mid-scan, the remaining lines
-                // simply use the new engine instead of failing on a closed session.
-                val recognition = engineOrCreate().recognize(crop, upsideDownCheck || readUpsideDown)
-                if (recognition.text.isNotBlank()) {
-                    val line = RecognizedLine(
-                        text = recognition.text.trim(),
-                        confidence = recognition.confidence,
-                        box = padded,
-                        upsideDown = recognition.upsideDown,
-                        geometricConfidence = recognition.geometricConfidence,
-                    )
-                    recognized += line
-                    if (BuildConfig.DEBUG) {
-                        Log.d(
-                            TAG,
-                            String.format(
-                                Locale.US,
-                                "line conf=%.3f box=%s text=%s",
-                                line.confidence,
-                                padded,
-                                line.text,
-                            ),
-                        )
+        // Recognition is most of the wall time on a still, and every crop is independent: lines are
+        // read two at a time (the ONNX session allows concurrent Run calls). Each batch is appended
+        // in box order, so the parser sees the same reading order it always did.
+        coroutineScope {
+            for (batch in linesToRead.chunked(RECOGNITION_PARALLELISM)) {
+                val outcomes = batch.map { box ->
+                    async(Dispatchers.Default) {
+                        recognizeBox(box, bitmap, upsideDownCheck || readUpsideDown)
                     }
-                } else {
-                    // Detected but unreadable: kept so the lab can show DET vs REC at a glance.
-                    emptyBoxes += BoxArtifact.from(padded)
+                }.awaitAll()
+                for (outcome in outcomes) {
+                    when (outcome) {
+                        is LineOutcome.Skipped -> skippedBoxes++
+                        is LineOutcome.Empty -> emptyBoxes += outcome.box
+                        is LineOutcome.Text -> recognized += outcome.line
+                        is LineOutcome.Failed -> errors += StageError("recognize", outcome.message)
+                    }
                 }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                // One broken crop must never kill the whole scan, but it must be recorded.
-                Log.w(TAG, "อ่านบรรทัดล้มเหลว box=$padded", error)
-                errors += StageError("recognize", "box=$padded: ${error.message ?: "unknown"}")
-            } finally {
-                crop.recycle()
             }
         }
         // ML Kit never boxes the payer/payee name on some slips, and the bundled ONNX detector
@@ -646,6 +617,61 @@ class OcrRepository(
     private fun isCleaner(candidate: String, current: String): Boolean =
         candidate.count { !it.isLetter() } < current.count { !it.isLetter() }
 
+    /** One box's outcome, so the batched loop can collect results in box order. */
+    private sealed interface LineOutcome {
+        data class Text(val line: RecognizedLine) : LineOutcome
+        data class Empty(val box: BoxArtifact) : LineOutcome
+        data class Failed(val message: String) : LineOutcome
+        object Skipped : LineOutcome
+    }
+
+    /** Crops one line box, recognizes it, and never throws (a broken crop is recorded, not fatal). */
+    private suspend fun recognizeBox(box: LineBox, bitmap: Bitmap, upsideDown: Boolean): LineOutcome {
+        if (box.height < MIN_DETECTED_LINE_HEIGHT || box.width < MIN_DETECTED_LINE_WIDTH) {
+            return LineOutcome.Skipped
+        }
+        // 25 % above / 20 % below keeps Thai tone marks inside the crop.
+        val padded = box.paddedForRecognition(bitmap.width, bitmap.height)
+        val crop = BitmapUtils.crop(bitmap, padded) ?: return LineOutcome.Skipped
+        try {
+            // Resolved per line: if the model was re-imported mid-scan, the remaining lines simply
+            // use the new engine instead of failing on a closed session.
+            val recognition = engineOrCreate().recognize(crop, upsideDown)
+            if (recognition.text.isBlank()) {
+                // Detected but unreadable: kept so the lab can show DET vs REC at a glance.
+                return LineOutcome.Empty(BoxArtifact.from(padded))
+            }
+            val line = RecognizedLine(
+                text = recognition.text.trim(),
+                confidence = recognition.confidence,
+                box = padded,
+                upsideDown = recognition.upsideDown,
+                geometricConfidence = recognition.geometricConfidence,
+            )
+            if (BuildConfig.DEBUG) {
+                Log.d(
+                    TAG,
+                    String.format(
+                        Locale.US,
+                        "line conf=%.3f box=%s text=%s",
+                        line.confidence,
+                        padded,
+                        line.text,
+                    ),
+                )
+            }
+            return LineOutcome.Text(line)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            // One broken crop must never kill the whole scan, but it must be recorded.
+            Log.w(TAG, "อ่านบรรทัดล้มเหลว box=$padded", error)
+            return LineOutcome.Failed("box=$padded: ${error.message ?: "unknown"}")
+        } finally {
+            crop.recycle()
+        }
+    }
+
     private fun buildDetectionInput(
         source: Bitmap,
         mode: ScanMode,
@@ -885,6 +911,9 @@ class OcrRepository(
         const val MAX_DETECTION_PIXELS = 4_000_000L
 
         const val MIN_DETECTED_LINE_HEIGHT = 6
+
+        /** How many lines are recognized concurrently (each crop is independent). */
+        private const val RECOGNITION_PARALLELISM = 2
 
         // ---- strip-sweep recovery (see `recoverNameLines`)
 

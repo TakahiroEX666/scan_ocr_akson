@@ -154,13 +154,25 @@ object DbDetPostProcessor {
         return floatArrayOf(minX - offset, minY - offset, maxX + offset, maxY + offset)
     }
 
+    /**
+     * True when the map is raw logits and still needs a sigmoid.
+     *
+     * The tolerance matters: the model returns probabilities in 0..1, but float noise can produce
+     * a value like `-0.0000001`. A strict `< 0` check then sigmoided the *whole* map — background
+     * 0.02 became 0.505, every pixel passed the 0.2 threshold, and the entire page collapsed into
+     * one component that BoxSanity dropped. That is why the Android detector returned 0 boxes on
+     * all 36 slips while the Node lab (which never sigmoids) found 17 boxes on the same image.
+     */
     private fun needsSigmoid(prob: FloatArray, width: Int, height: Int): Boolean {
         for (index in 0 until width * height) {
             val value = prob[index]
-            if (value < 0f || value > 1f) return true
+            if (value < -SIGMOID_MARGIN || value > 1f + SIGMOID_MARGIN) return true
         }
         return false
     }
+
+    /** Values this close to 0..1 are probabilities with float noise, not logits. */
+    private const val SIGMOID_MARGIN = 0.05f
 
     private fun sigmoid(prob: FloatArray, width: Int, height: Int): FloatArray {
         val out = FloatArray(width * height)

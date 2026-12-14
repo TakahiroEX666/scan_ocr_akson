@@ -19,9 +19,26 @@ import java.io.Closeable
  * When the ONNX model is not installed, every mode falls back to ML Kit and says so in [lastMode].
  */
 class HybridTextDetector(
-    private val mlKit: MlKitTextDetector = MlKitTextDetector(),
+    mlKit: MlKitTextDetector? = null,
     private val onnx: OnnxDbTextDetector? = null,
 ) : Closeable {
+
+    /**
+     * ML Kit is built only when a pass really needs it.
+     *
+     * It used to be constructed with the detector, which loaded the Latin recognizer on every app
+     * start (and on every lab run) even while ML Kit was switched off — pure start-up cost and
+     * memory for nothing.
+     */
+    private val kitDelegate = lazy { mlKit ?: MlKitTextDetector() }
+    private val kit: MlKitTextDetector
+        get() {
+            kitUsed = true
+            return kitDelegate.value
+        }
+
+    @Volatile
+    private var kitUsed = false
 
     /** The mode actually used for the last call, after the model availability check. */
     @Volatile
@@ -42,7 +59,7 @@ class HybridTextDetector(
         // nullable for the branches that follow it.
         if (dbDetector == null || mode == DetectMode.ML_KIT) {
             lastMode = DetectMode.ML_KIT
-            val boxes = mlKit.detectLineBoxes(bitmap, maxLines)
+            val boxes = kit.detectLineBoxes(bitmap, maxLines)
             return boxes.copy(mlkitBoxes = boxes.boxes.size)
         }
         lastMode = mode
@@ -66,7 +83,7 @@ class HybridTextDetector(
 
             DetectMode.HYBRID -> {
                 val primary = dbDetector.detect(bitmap, maxLines)
-                val secondary = mlKit.detectLineBoxes(bitmap, maxLines)
+                val secondary = kit.detectLineBoxes(bitmap, maxLines)
                 // Final guard: whatever an engine returned, a box covering the whole page is a
                 // detector failure and would swallow the other engine's boxes.
                 val sanitized = BoxSanity.filter(
@@ -87,7 +104,7 @@ class HybridTextDetector(
             }
 
             // Unreachable: ML Kit was handled above. Present so the `when` stays exhaustive.
-            DetectMode.ML_KIT -> mlKit.detectLineBoxes(bitmap, maxLines)
+            DetectMode.ML_KIT -> kit.detectLineBoxes(bitmap, maxLines)
         }
     }
 
@@ -99,8 +116,10 @@ class HybridTextDetector(
         BoxMerge.union(primary, secondary, maxLines)
 
     override fun close() {
-        runCatching { mlKit.close() }
-            .onFailure { Log.w(TAG, "ปิด ML Kit detector ไม่สำเร็จ", it) }
+        if (kitUsed) {
+            runCatching { kit.close() }
+                .onFailure { Log.w(TAG, "ปิด ML Kit detector ไม่สำเร็จ", it) }
+        }
         runCatching { onnx?.close() }
             .onFailure { Log.w(TAG, "ปิด ONNX detector ไม่สำเร็จ", it) }
     }

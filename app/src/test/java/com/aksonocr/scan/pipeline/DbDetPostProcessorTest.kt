@@ -65,6 +65,24 @@ class DbDetPostProcessorTest {
     }
 
     @Test
+    fun `float noise near zero does not trigger a sigmoid over the whole map`() {
+        // The Android detector returned 0 boxes on every slip because one pixel was `-0.0000001`:
+        // a strict `< 0` check sigmoided the whole map (background 0.02 -> 0.505), so every pixel
+        // passed the threshold and the page collapsed into one component. The Node lab, which
+        // never sigmoids, found 17 boxes on the same map.
+        val width = 60
+        val height = 40
+        val prob = map(width, height)
+        prob.blob(width, left = 8, top = 6, right = 12, bottom = 10, value = 0.9f)
+        prob.blob(width, left = 30, top = 20, right = 34, bottom = 24, value = 0.9f)
+        prob[0] = -1e-7f
+
+        val boxes = DbDetPostProcessor.process(prob, width, height)
+
+        assertEquals(2, boxes.size)
+    }
+
+    @Test
     fun `diagonal pixels stay separate components`() {
         // The reference postprocess is 4-connected. With 8-connectivity a sparse map (only a few
         // percent of pixels above the threshold) bridges diagonally into one page-wide component.
