@@ -82,14 +82,19 @@ class SlipCorpusTest {
                     }
                     // Names are still improving case by case (bank vs shop, OCR marks swapped by
                     // the rules on purpose). What must never regress is that a name the pipeline
-                    // used to find still appears at all.
+                    // used to find still appears at all — unless the golden value itself is no
+                    // longer a name: several goldens recorded junk before the rules rejected it
+                    // (`รหัสอ้างอิง: 20` as a sender, `ผู้ให้บริการ`, `(EWO1)` as a payee), and
+                    // dropping those is an improvement, not a regression.
                     "payee", "sender" -> {
                         val actual = if (field.field == "payee") {
                             decided.record.payee.value
                         } else {
                             decided.record.sender.value
                         }
-                        if (!expected.isNullOrBlank() && actual.isNullOrBlank()) {
+                        val goldenIsName = !expected.isNullOrBlank() &&
+                            PartyExtractor.cleanedName(expected, 0)?.value != null
+                        if (goldenIsName && actual.isNullOrBlank()) {
                             failures += "${case.caseId} ${field.field}: missing (used to be \"$expected\")"
                         }
                     }
