@@ -49,21 +49,10 @@ class HybridTextDetector(
 
         return when (mode) {
             DetectMode.ONNX -> {
-                val primary = dbDetector.detect(bitmap, maxLines)
-                if (primary.boxes.isEmpty()) {
-                    // A DB detector that finds nothing is either a wrong model or an empty page;
-                    // ML Kit decides (and its failure is reported when both fail).
-                    val fallback = mlKit.detectLineBoxes(bitmap, maxLines)
-                    DetectionResult(
-                        boxes = fallback.boxes,
-                        failure = primary.failure ?: fallback.failure,
-                        mlkitBoxes = fallback.boxes.size,
-                        // Keep the size the DB detector used: it explains why it returned nothing.
-                        inputWidth = primary.inputWidth,
-                        inputHeight = primary.inputHeight,
-                        diagnostics = primary.diagnostics,
-                    )
-                } else {
+                // **ONNX only** while the detector is being fixed: ML Kit no longer decides or
+                // rescues anything here, so a lab run measures the DB detector and nothing else.
+                // An empty result is reported as-is (the page then has no boxes on purpose).
+                dbDetector.detect(bitmap, maxLines).let { primary ->
                     DetectionResult(
                         boxes = primary.boxes,
                         failure = primary.failure,

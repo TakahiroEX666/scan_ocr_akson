@@ -165,7 +165,7 @@ class OnnxDbTextDetector(
                         // (and therefore a new build's detection parameters) really ran.
                         inputWidth = target.first,
                         inputHeight = target.second,
-                        diagnostics = mapStats(
+                        diagnostics = ioDescription() + " | " + mapStats(
                             probability = probability,
                             mapWidth = mapWidth,
                             mapHeight = mapHeight,
@@ -238,6 +238,23 @@ class OnnxDbTextDetector(
      * range with a whole-page box means the postprocess thresholds are wrong. Those are different
      * fixes, and this string separates them.
      */
+    /**
+     * The model's own I/O description (`io in=[x[1, 3, -1, -1]] out=[save_infer_model/scale_0.tmp_1[1, 1, -1, -1]]`).
+     *
+     * The lab showed every slip producing one whole-page component, which means our probability map
+     * is wrong — but a wrong map and a *wrong output tensor* look identical from the boxes alone.
+     * Printing the names and shapes separates the two without another guess: if the first output is
+     * not `[1, 1, H, W]`, we are reading the wrong tensor.
+     */
+    private fun ioDescription(): String {
+        fun describe(entries: Map<String, ai.onnxruntime.NodeInfo>): String =
+            entries.entries.joinToString(",") { (name, node) ->
+                val shape = (node.info as? TensorInfo)?.shape?.contentToString() ?: "?"
+                "$name$shape"
+            }
+        return "io in=[${describe(session.inputInfo)}] out=[${describe(session.outputInfo)}]"
+    }
+
     private fun mapStats(
         probability: FloatArray,
         mapWidth: Int,

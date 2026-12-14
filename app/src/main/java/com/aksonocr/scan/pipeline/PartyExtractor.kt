@@ -125,11 +125,20 @@ object PartyExtractor {
                 if (value.count { it.isLetter() } < 3) return@mapNotNull null
                 // `ข่ายบิลสำเร็จ` (a garbled status line) is not a name either.
                 if (looksLikeStatusLine(value)) return@mapNotNull null
+                // A Thai fragment with no vowel or tone mark at all (`ธตรตน`) is OCR debris: real
+                // Thai names carry them, and this is what beat `ฐิติรัตน์ ไ` on 064113.
+                val thaiLetters = value.filter { ThaiText.isThai(it) }
+                val marks = value.count { it in '\u0E31'..'\u0E4E' }
+                if (thaiLetters.length == value.count { it.isLetter() } &&
+                    marks == 0 && value.length <= 6
+                ) {
+                    return@mapNotNull null
+                }
                 candidate
             }
-        val positionalSender = senderCandidates.maxByOrNull { candidate ->
-            candidate.value.orEmpty().count { it.isLetter() }
-        }
+        // The nearest acceptable line wins. A "longest wins" rule was tried and it was worse: on
+        // 170741 it picked the shop `OLAY BANPHEN (K PlUS W)` over the real sender.
+        val positionalSender = senderCandidates.firstOrNull()
 
         val positionalReceiver = if (masked.size >= 2) {
             val secondIndex = masked[1].first
@@ -258,8 +267,8 @@ object PartyExtractor {
 
     /** Labels of reference/id lines, which are never a party (`รหัสอ้างอิง: 20`). */
     private val ID_LABELS = listOf(
-        "รหัสอ้างอิง", "เลขที่อ้างอิง", "รหัสธุรกรรม", "รหัสร้านค้า", "รหัสลูกค้า",
-        "เลขที่รายการ", "biller id", "siller id", "transaction id", "reference",
+        "รหัส", "รหส", "sหัส", "รห์ส", "เลขที่", "biller id", "siller id",
+        "transaction id", "reference",
     )
 
     /** Short Latin logo tokens (`QKe`) are never names. */

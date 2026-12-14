@@ -20,6 +20,9 @@ object DirectionClassifier {
     val MONEY_OUT = listOf(
         "โอนเงินสำเร็จ", "โอนสำเร็จ", "transfer completed", "payment completed",
         "ชำระเงินสำเร็จ", "ชำระบิล", "จ่ายบิล", "จ่ายเงินผ่าน", "จ่ายเงินสำเร็จ",
+        // OCR drops or swaps the first consonant often; the status filter needs the variants, or a
+        // garbled `จ่ายบิลสำเร็จ` became the sender on two slips.
+        "จ่ายบิลสำเร็จ", "ข่ายบิลสำเร็จ", "จ่ายบิลสำเรจ", "ชำระบิลสำเร็จ",
         "เติมเงินสำเร็จ", "top up completed", "withdraw", "ถอนเงิน", "paid",
     )
 

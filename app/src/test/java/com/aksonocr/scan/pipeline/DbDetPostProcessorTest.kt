@@ -65,6 +65,21 @@ class DbDetPostProcessorTest {
     }
 
     @Test
+    fun `diagonal pixels stay separate components`() {
+        // The reference postprocess is 4-connected. With 8-connectivity a sparse map (only a few
+        // percent of pixels above the threshold) bridges diagonally into one page-wide component.
+        val width = 60
+        val height = 40
+        val prob = map(width, height)
+        prob.blob(width, left = 8, top = 6, right = 12, bottom = 10, value = 0.9f)
+        prob.blob(width, left = 13, top = 11, right = 17, bottom = 15, value = 0.9f)
+
+        val boxes = DbDetPostProcessor.process(prob, width, height)
+
+        assertEquals(2, boxes.size)
+    }
+
+    @Test
     fun `a region below the box threshold is dropped`() {
         val width = 40
         val height = 20

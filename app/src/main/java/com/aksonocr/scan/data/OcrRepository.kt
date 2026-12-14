@@ -147,8 +147,8 @@ class OcrRepository(
         entities: List<KnownEntity> = emptyList(),
         /** Optional second opinion before a record is auto-imported (`pipeline/Advice.kt`). */
         advisor: ConfidenceAdvisor = NoopAdvisor,
-        /** Detector for stills; live frames always use ML Kit. */
-        detectMode: DetectMode = DetectMode.HYBRID,
+        /** Detector for stills. ML Kit is disabled for now while the DB detector is being fixed. */
+        detectMode: DetectMode = DetectMode.ONNX,
     ): OcrResult = withContext(Dispatchers.Default + CoroutineName("ocr-pipeline")) {
         releaseDeferredRecycle()
 
@@ -163,9 +163,9 @@ class OcrRepository(
         // still images (processed once) and ID cards (small, dense text).
         val allowFullFrameRetry = !useRoi || mode == ScanMode.ID_CARD
 
-        // Live frames keep ML Kit: a DB detector at a few hundred milliseconds per pass would
-        // break the preview. Stills use whatever the caller asked for.
-        val effectiveDetectMode = if (useRoi) DetectMode.ML_KIT else detectMode
+        // ML Kit is disabled for now: frames go through the same detector as stills, so the lab
+        // measures the DB detector only (the camera preview is slower until it is fixed).
+        val effectiveDetectMode = detectMode
 
         val detectionStarted = SystemClock.elapsedRealtime()
         var detection = runDetection(

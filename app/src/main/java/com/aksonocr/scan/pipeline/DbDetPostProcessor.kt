@@ -37,7 +37,7 @@ object DbDetPostProcessor {
         val boxThreshold: Float = 0.4f,
         val unclipRatio: Float = 1.4f,
         val minBoxSize: Int = 3,
-        val maxCandidates: Int = 1000,
+        val maxCandidates: Int = 3000,
         val scaleX: Float = 1f,
         val scaleY: Float = 1f,
     )
@@ -78,8 +78,11 @@ object DbDetPostProcessor {
                 continue
             }
 
-            // 8-connected flood fill: PaddleOCR's findContours joins diagonal pixels too, and a
-            // Thai tone mark can sit diagonally off its base character.
+            // 4-connected flood fill, matching the reference `dbPostprocess.js`. Diagonals are NOT
+            // joined: with 8-connectivity a sparse probability map (the lab shows only 5% of pixels
+            // above the threshold) percolates into one component whose bounding box covers the whole
+            // page — which is exactly the failure reported on all 36 slips
+            // (`components=1 dropped=1`, so BoxSanity dropped the only box every time).
             var top = 0
             stack[top++] = start
             visited[start] = 1
@@ -106,6 +109,8 @@ object DbDetPostProcessor {
                     if (ny < 0 || ny >= height) continue
                     for (dx in -1..1) {
                         if (dx == 0 && dy == 0) continue
+                        // Diagonal neighbours are not connected here (see the note above).
+                        if (dx != 0 && dy != 0) continue
                         val nx = x + dx
                         if (nx < 0 || nx >= width) continue
                         val next = ny * width + nx
