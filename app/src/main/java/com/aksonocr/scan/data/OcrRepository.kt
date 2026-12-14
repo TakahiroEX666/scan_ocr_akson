@@ -148,7 +148,7 @@ class OcrRepository(
         /** Optional second opinion before a record is auto-imported (`pipeline/Advice.kt`). */
         advisor: ConfidenceAdvisor = NoopAdvisor,
         /** Detector for stills; live frames always use ML Kit. */
-        detectMode: DetectMode = DetectMode.ML_KIT,
+        detectMode: DetectMode = DetectMode.HYBRID,
     ): OcrResult = withContext(Dispatchers.Default + CoroutineName("ocr-pipeline")) {
         releaseDeferredRecycle()
 
@@ -471,7 +471,17 @@ class OcrRepository(
         viewAspect: Float,
         detectMode: DetectMode,
     ): DetectionRun {
-        val input = buildDetectionInput(source, mode, useRoi, targetWidth, viewAspect)
+        // The DB detector does its own resize (long side 960). Upscaling first and then shrinking
+        // resamples the image twice, and that is exactly what the reference app does not do: it
+        // feeds the detector the *original* pixels. On the lab slips the double resample was the
+        // difference between `from`/`to`/payee lines being found and being missed entirely, so a
+        // detection pass that involves ONNX takes the source width as its target (no upscale).
+        val upscaleTarget = if (detectMode == DetectMode.ONNX || detectMode == DetectMode.HYBRID) {
+            0
+        } else {
+            targetWidth
+        }
+        val input = buildDetectionInput(source, mode, useRoi, upscaleTarget, viewAspect)
         var detectionFinished = false
         activeDetections.incrementAndGet()
         try {
