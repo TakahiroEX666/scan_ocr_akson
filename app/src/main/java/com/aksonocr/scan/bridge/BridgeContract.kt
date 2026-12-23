@@ -72,7 +72,7 @@ object BridgeContract {
     fun fromRun(run: RunRecord, json: String, image: String?): Result {
         val decided = run.records.firstOrNull()
         val record = decided?.record
-        val satang = record?.amount?.value
+        val satang = record?.amount?.takeIf { !it.isEmpty }?.satang
         return Result(
             ok = decided != null,
             error = if (decided == null) "pipeline produced no record" else null,
