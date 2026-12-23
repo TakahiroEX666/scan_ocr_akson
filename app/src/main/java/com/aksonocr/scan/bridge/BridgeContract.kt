@@ -96,21 +96,43 @@ object BridgeContract {
     fun failure(message: String, image: String?): Result = Result(ok = false, error = message, image = image)
 
     fun toBundle(result: Result): Bundle = Bundle().apply {
-        putBoolean(EXTRA_OK, result.ok)
-        putString(EXTRA_ERROR, result.error)
-        putString(EXTRA_DECISION, result.decision)
-        result.amountSatang?.let { putLong(EXTRA_AMOUNT_SATANG, it) }
-        putString(EXTRA_AMOUNT_TEXT, result.amountText)
-        putString(EXTRA_DATE, result.dateIso)
-        putString(EXTRA_KIND, result.kind)
-        putString(EXTRA_PAYEE, result.payee)
-        putString(EXTRA_SENDER, result.sender)
-        putString(EXTRA_REF, result.ref)
-        putString(EXTRA_CHANNEL, result.channel)
-        putString(EXTRA_DOC_TYPE, result.docType)
-        putStringArrayList(EXTRA_REASONS, ArrayList(result.reasons))
-        putString(EXTRA_JSON, result.json)
-        putString(EXTRA_IMAGE, result.image)
+        for ((key, value) in extras(result)) putString(key, value)
+    }
+
+    /**
+     * Every extra as a **String**, under two names: `decision` and `ocr_decision`.
+     *
+     * Two reasons, both learned from the first Tasker test:
+     * * `Bundle.getString("amount_satang")` returns null when the value was stored as a Long, so a
+     *   Tasker `getString()` mapping saw `null` even for a key that existed — everything is a String
+     *   here (`ok` = "true", `amount_satang` = "6500") and numbers coerce on the Tasker side;
+     * * the owner's mapping already called `getString("ocr_decision")`, so each key is also present
+     *   with an `ocr_` prefix.
+     */
+    fun extras(result: Result): Map<String, String> {
+        val base = linkedMapOf(
+            EXTRA_OK to result.ok.toString(),
+            EXTRA_ERROR to (result.error ?: ""),
+            EXTRA_DECISION to (result.decision ?: ""),
+            EXTRA_AMOUNT_SATANG to (result.amountSatang?.toString() ?: ""),
+            EXTRA_AMOUNT_TEXT to (result.amountText ?: ""),
+            EXTRA_DATE to (result.dateIso ?: ""),
+            EXTRA_KIND to (result.kind ?: ""),
+            EXTRA_PAYEE to (result.payee ?: ""),
+            EXTRA_SENDER to (result.sender ?: ""),
+            EXTRA_REF to (result.ref ?: ""),
+            EXTRA_CHANNEL to (result.channel ?: ""),
+            EXTRA_DOC_TYPE to (result.docType ?: ""),
+            EXTRA_REASONS to result.reasons.joinToString(","),
+            EXTRA_JSON to (result.json ?: ""),
+            EXTRA_IMAGE to (result.image ?: ""),
+        )
+        val out = LinkedHashMap<String, String>(base.size * 2)
+        for ((key, value) in base) {
+            out[key] = value
+            out["ocr_$key"] = value
+        }
+        return out
     }
 
     /** The broadcast intent to send. No package, so any registered receiver gets it. */

@@ -29,6 +29,36 @@ class BridgeContractTest {
     }
 
     @Test
+    fun `every extra is a string and has an ocr_ alias`() {
+        // Tasker's getString() returns null for a Long extra, so all values are strings and each key
+        // also exists with the `ocr_` prefix the owner's mapping already uses.
+        val result = BridgeContract.Result(
+            ok = true,
+            decision = "AUTO_OK",
+            amountSatang = 6500,
+            amountText = "65.00",
+            payee = "เกี๋ยงโภชนา",
+            reasons = listOf("AMOUNT_FOUND", "QR_PRESENT"),
+            json = "{}",
+        )
+
+        val extras = BridgeContract.extras(result)
+
+        assertEquals("true", extras["ok"])
+        assertEquals("6500", extras["amount_satang"])
+        assertEquals("AUTO_OK", extras["decision"])
+        assertEquals("AUTO_OK", extras["ocr_decision"])
+        assertEquals("เกี๋ยงโภชนา", extras["ocr_payee"])
+        assertEquals("6500", extras["ocr_amount_satang"])
+        assertEquals("AMOUNT_FOUND,QR_PRESENT", extras["ocr_reasons"])
+        assertEquals("{}", extras["ocr_json"])
+        // Missing values are empty strings, never absent keys.
+        assertEquals("", extras["ocr_sender"])
+        // 15 base keys, each also prefixed.
+        assertEquals(30, extras.size)
+    }
+
+    @Test
     fun `the action names are stable`() {
         // Tasker tasks and adb scripts are written against these strings.
         assertEquals("com.aksonocr.scan.OCR_IMAGE", BridgeContract.ACTION_OCR)
