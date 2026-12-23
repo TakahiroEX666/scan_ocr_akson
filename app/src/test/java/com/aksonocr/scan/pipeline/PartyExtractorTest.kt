@@ -119,6 +119,34 @@ class PartyExtractorTest {
     }
 
     @Test
+    fun `a store name with an underscore survives`() {
+        // ttb bill slip 170743: `LAWSON108_ P3576 -MRT KLON` — the underscore is printed.
+        assertEquals(
+            "LAWSON108_ P3576 -MRT KLON",
+            PartyExtractor.cleanedName("LAWSON108_ P3576 -MRT KLON", 0)?.value,
+        )
+    }
+
+    @Test
+    fun `the receiver is the longest name between the two accounts`() {
+        // BBL slip 170831: `ไบที่` (a garbled `ไปยัง`) sits above `น.ส. ฐิติรัตน์ ไซยทิศ`.
+        val result = PartyExtractor.extract(
+            listOf(
+                "จาก",
+                "น.ส. ฐิติรัตน์",
+                "909-0-xxx444",
+                "ธนาคารกรุงเทพ",
+                "ไบที่",
+                "น.ส. ฐิติรัตน์ ไซยทิศ",
+                "163-2-xxx077",
+                "ธนาคารกสิกรไทย",
+            ),
+        )
+
+        assertEquals("ฐิติรัตน์ ไซยทิศ", result.receiver.value)
+    }
+
+    @Test
     fun `a shop name with a terminal number survives`() {
         // 064012 prints `LAWSON1O8 P3576 -MRT KLON`: a store name plus an EDC terminal id.
         assertEquals(

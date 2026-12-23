@@ -281,7 +281,7 @@ object PartyExtractor {
      * and the start of the next.
      */
     /** Punctuation that shows up in OCR junk and never in a printed Thai name. */
-    private const val JUNK_CHARS = "+<>=|[]{}%^~_"
+    private const val JUNK_CHARS = "+<>=|[]{}%^~"
 
     /** Longer lines are sentences, so the loose status match is not applied to them. */
     private const val MAX_STATUS_LINE_LENGTH = 32
@@ -433,7 +433,10 @@ object PartyExtractor {
         return if (businesses.isNotEmpty()) {
             businesses.maxByOrNull { it.value.orEmpty().count { c -> c == ' ' } }
         } else {
-            cleaned.first()
+            // With no business on the page, the longest kept line is the receiver: OCR fragments of
+            // the label (`ไบที่` for `ไปยัง`, 4 letters) sit right above the real name
+            // (`ฐิติรัตน์ ไชยทิศ`) and used to win simply by coming first.
+            cleaned.maxByOrNull { it.value.orEmpty().count { c -> c.isLetter() } }
         }
     }
 

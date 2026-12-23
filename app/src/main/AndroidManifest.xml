@@ -5,6 +5,12 @@
          goes through the system Photo Picker and model files are imported with SAF. -->
     <uses-permission android:name="android.permission.CAMERA" />
 
+    <!-- Reading a slip handed over by another app / Tasker / adb (`path` extra). Images only. -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
+
     <uses-feature
         android:name="android.hardware.camera.any"
         android:required="true" />
@@ -19,6 +25,25 @@
         android:label="@string/app_name"
         android:supportsRtl="true"
         android:theme="@style/Theme.ScanOcr">
+
+        <!-- Invisible bridge for Tasker / adb / Share: see BridgeContract. -->
+        <activity
+            android:name=".ui.OcrBridgeActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="com.aksonocr.scan.OCR_IMAGE" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+        </activity>
 
         <activity
             android:name=".MainActivity"

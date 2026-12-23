@@ -1,15 +1,21 @@
 # STATUS — จุดทำงานล่าสุด (handoff)
 
 > ไฟล์นี้มีไว้ให้อ่าน**ก่อนทำงานต่อ** (โดยเฉพาะหลัง context ถูก compact)
-> อัปเดตล่าสุด: หลัง build ผ่าน + `det.onnx` bundle แล้ว (PP-OCRv6_tiny_det)
+> อัปเดตล่าสุด: **สลิปจบ** (31/37 auto, unsafe 0, accuracy 1.00) · งานถัดไป = โปรเจกต์ใบเสร็จ `receipt_ocr/`
 
 ## 1. สถานะปัจจุบัน (สั้น)
 
 - **build ผ่าน** (GitHub Actions: unit tests + assembleDebug) — CI เป็นด่านเดียว (ไม่มี SDK ในที่ทำงานนี้)
-- **det ทำงานแล้ว**: `det=hybrid/bundled/1780590B` = PP-OCRv6_tiny_det (0.43M, Apache-2.0) อยู่ใน
-  `app/src/main/assets/akson_ocr/det.onnx`; `.gitignore` ยกเว้นไว้แล้ว; CI เตือนถ้าไม่มี
-- **Lab ล่าสุด 12 เคส**: `autoOk 7 · draft 5 · reject 0 · unsafe 0` · accuracy เทียบ golden = 1.00 ทุกฟิลด์
-- **ยังไม่มี receipt ในแล็บ** (D3 ยังไม่เริ่ม) และ **`expect.json` ยังไม่มี `lines[]`** → `recall = null` ทุกเคส
+- **สลิป: ใช้ได้แล้ว** — Lab ล่าสุด (`lab-20261214-193324.json`, 37 เคส):
+  `autoOk 31 · draft 6 · reject 0 · unsafe 0 · fieldAccuracy 1.00 (amount/date/kind/payee/sender/ref/decision)`
+- **det ทางานแล้ว**: ต้นเหตุคือ `needsSigmoid` ตีความ `-0.0000001` เป็น logits → sigmoid ทั้งแมป
+  → background 0.02 กลายเป็น 0.505 → ทุกพิกเซลผ่าน threshold → 1 ก้อนเต็มหน้า → `BoxSanity` ทิ้ง
+  ⇒ แก้ด้วย `SIGMOID_MARGIN = 0.05f` (ดู §16)
+- **ML Kit ถูกปิดชั่วคราว** (ค่าเริ่มต้น = `DetectMode.ONNX`; ONNX ไม่ fallback ไป ML Kit)
+- **rec = Akson (`rec.onnx`)** — วัด A/B ใน `model_lab` แล้ว Akson ชนะ (ดู §16)
+- **ความเร็ว**: recognize ขนาน 2 worker + ML Kit lazy (ดู §16)
+- **`expect.json` ยังไม่มี `lines[]`** (มีแค่ 3 เคส) → `lineRecall` ยังเป็น null ส่วนใหญ่
+- **ใบเสร็จ**: ยังไม่เริ่ม — แผนอยู่ใน **§17**
 
 ## 2. สถาปัตยกรรมย่อ (ทั้งหมดอยู่ใน `app/src/main/java/com/aksonocr/scan/`)
 
@@ -49,13 +55,11 @@ Bitmap ──► buildDetectionInput (ROI/realtime, upscale ≤1600)
 3. **ใบเสร็จ/statement**: ยังไม่ทดสอบ (ต้องมีภาพ) — reading order/คอลัมน์จาก polygon ยังไม่ทำ
 4. **`recall` ยังวัดไม่ได้**: รอ `expect.lines[]` (บรรทัดที่พิมพ์จริงบนภาพ)
 
-## 5. ขั้นถัดไป (ลำดับที่ตกลง)
+## 5. ขั้นถัดไป
 
-- **D1 (จบแล้ว — ล้มเหลว)**: ONNX det ให้ **0 กล่อง 12/12** ⇒ หยุดใช้ (default = `ML_KIT`)
-  ทางแก้ชื่อที่หาย: **strip-sweep recovery** (`OcrRepository.recoverNameLines`) → `PAYEE_FROM_RECOVERY` (DRAFT)
-- **D2**: two-tier batch (ML Kit เร็ว → refine เฉพาะ DRAFT) + worker 2 ตัว + progress/cancel
-- **D3**: ใบเสร็จ — reading order จาก polygon, จับคู่ชื่อสินค้า↔ราคา, totals cross-check
-- **D4**: rec A/B (PP-OCRv5 Thai)
+- **สลิป: จบ** (รอแค่ build ยืนยัน 2 กฎล่าสุด: `_` ใน `JUNK_CHARS` ถูกเอาออก + receiver เลือกชื่อยาวสุด)
+- **ถัดไป: โปรเจกต์ใบเสร็จ `receipt_ocr/`** — ดูรายละเอียดและลำดับงานใน **§17**
+- (ค้าง/ไม่เร่ง): D2 batch album, `expect.lines[]` เพิ่มเติม, statement/SMS
 
 ## 6. กติกาการทำงาน (สำคัญ)
 
@@ -232,3 +236,106 @@ DRAFT rate                        ยอมแลกกับ unsafe
 **บันทึกจากการตรวจซ้ำ**: ตั้ง 0.82 ครั้งแรก — พลาด เพราะข้อความจริง (`โดนเงินสำเร็จ` ที่ `สำเร็จ` เพี้ยนเป็น `สำเร็จ`) ได้แค่ **0.818** ⇒ ลดเป็น **0.75** หลังวัดการกระจายของทั้งคอร์ปัส (154 บรรทัด)
 **นิยามผ่านของสลิป**: ทุกใบได้ amount/date/payee/ref/kind ถูก + decision ตรง golden + unsafe = 0 +
 lineRecall ≥ 0.9 (ต้องมี `expect.lines[]`) + คอร์ปัส ≥ 30 ใบ ครอบทุกธนาคารที่มี profile
+
+## 16. รอบสุดท้ายของสลิป (ทำแล้ว — ยืนยันแล้ว)
+
+### 16.1 ต้นเหตุ det ที่แท้จริง (0.5 ปีของ mystery จบ)
+
+KanjiNode lab `model_lab` (Node + wasm) รัน det เดียวกัน → ได้ **17 กล่อง** (4-conn = 8-conn = 17 ทุก threshold)
+แต่ Android ได้ `components=1` ⇒ ไม่ใช่ connectivity/threshold/โมเดล
+
+**ต้นเหตุ**: `DbDetPostProcessor.needsSigmoid` ใช้ `value < 0f` เข้ม → float noise `-0.0000001`
+ทำทั้งแมปถูก sigmoid ⇒ background 0.02 → **0.505** ⇒ ทุกพิกเซลเกิน threshold 0.2 ⇒ 1 ก้อนเต็มหน้า
+⇒ `BoxSanity` ทิ้ง 
+**แก้**: `SIGMOID_MARGIN = 0.05f` (`value < -0.05f || value > 1.05f`) + เทสต์ `float noise near zero...`
+
+### 16.2 rec A/B (Akson vs PP-OCRv5 Thai) — **Akson ชนะ**
+
+ทำใน `model_lab` (det เดียวกัน ต่อกล่อง) — สลิป 063919:
+
+| บรรทัด | Akson (rec.onnx) | Paddle (th_rec.onnx) |
+|---|---|---|
+| วันที่ | `08 เม.ย. 2569 - 12:49` ✓ | `…12:49)4` ✗ |
+| รหัสอ้างอิง | ✓ 0.973 | `DC … O` ✗ |
+| ชื่อร้าน | `1 เกี๋ยงโภชนา` (สระถูก) | ` เกียงโภชนา` (ตก ี) |
+| รหัสร้านค้า/ธุรกรรม | ✓ | `2…` / `O…` นำหน้า |
+| footer | ✓ | `…คิอาร์โค้นี้เพึ่` |
+| ชื่อผู้โอน | `△ นาย ชาโลม อินช้อย` | ✓ สะอาด |
+| เลขบัญชีปิดบัง | `xXX-XXx019-2` | `xxx-xxx019-2` ✓ |
+
+confidence: Akson 0.93–0.9997 · Paddle 0.71–0.99 · เวลาเท่ากัน
+⇒ **คง `rec.onnx` (Akson)** · `th_rec.onnx` เก็บไว้เป็น alternative ไม่สลับ
+
+### 16.3 ความเร็ว (ไม่เสียคุณภาพ)
+
+- recognize บรรทัดแบบ **ขนาน 2 worker** (`chunked(RECOGNITION_PARALLELISM)` + `async`) — order เดิม
+- `HybridTextDetector` สร้าง ML Kit แบบ **lazy** (เดิมสร้าง+โหลด recognizer ทุกครั้งแม้ไม่ใช้)
+
+### 16.4 2 กฎสุดท้าย (รอ build ยืนยัน)
+
+- `JUNK_CHARS` **ไม่มี `_`** แล้ว (ชื่อร้าน `LAWSON108_ P3576 -MRT KLON` → payee 170743)
+- receiver: ถ้าไม่มี business → เลือกชื่อที่ **ตัวอักษรมากสุด** (`ไบที่` vs `ฐิติรัตน์ ไชยทิศ` → 170831)
+
+### 16.5 `model_lab/` (เครื่องมือที่ต้องเก็บ)
+
+`model_lab/` (Node + onnxruntime-web wasm) — รัน `npm start` → http://localhost:5178
+มี models/ (5 ไฟล์) · samples/ · ปุ่ม Export JSON · ใช้ตอบคำถาม det/rec ได้ทันที
+
+## 17. งานถัดไป: โปรเจกต์ใบเสร็จ `receipt_ocr/` (ตัดสินแล้ว — ยังไม่เริ่มโค้ด)
+
+### 17.1 การตัดสินใจที่ล็อกแล้ว
+
+| เรื่อง | ข้อสรุป |
+|---|---|
+| โครงการ | **แยกโปรเจกต์ใหม่** `receipt_ocr/` (workspace root) — ห้ามแตะ `scan_ocr_akson-main` |
+| ส่งอะไรให้ AI | **เฉพาะ crop กระดาษ** (ตัดขอบ → ย่อด้านยาว ≤1600) |
+| AI ตัวหลัก | **Google Gemini** + รองรับ OpenAI-compatible (OpenRouter/Ollama) |
+| ⚠ DeepSeek | API `deepseek-chat` **ไม่รับรูป** — ต้องผ่าน OpenRouter ไปโมเดล vision |
+| key | ผู้ใช้กรอกในแอป → **EncryptedSharedPreferences** (ห้าม hardcode/CI secret) |
+| offline | มี **local fallback** (det+rec เดิม) + toggle "ออฟไลน์เท่านั้น" |
+| consent | dialog ครั้งแรก "ส่งภาพไปยัง <provider>" |
+
+### 17.2 หลักการ: AI ไม่มีสิทธิ์ข้าม gate
+
+`ReceiptValidator` (pure, testable):
+```
+sum(items) == subtotal (±100 สตางค์)
+subtotal + vat − discount == total (±100)
+qty × unit == amount (±1)
+⇒ ไม่ลงตัว = RECEIPT_TOTALS_MISMATCH → DRAFT
+```
++ cache by hash(crop) · timeout 20s · retry 1 ครั้ง · ห้าม log key
+
+### 17.3 เฟส
+
+| เฟส | เนื้อหา | เกณฑ์ผ่าน |
+|---|---|---|
+| **P0** | โปรเจกต์ Android แยก `com.aksonocr.receipt` · CI workflow_dispatch เหมือนสลิป | build ผ่าน |
+| **P1** | `PaperGate` (pure Kotlin): ขอบกระดาษครบ · เอียง <10° · เบลอ (Laplacian variance) · แสงจ้า (clip ratio) | unit tests + overlay |
+| **P2** | ถ่าย + 4-point warp + ย่อ ≤1600 JPEG q85 | ภาพตรง |
+| **P3** | AI client (Gemini + OpenAI-compatible) + schema + validator | ใบเสร็จ 2 ใบ: items/totals ถูก |
+| **P4** | Local fallback: ก็อป core จากสลิป + column pairing | offline ใช้ได้ |
+| **P5** | `Receipt` JSON schema ยืนพื้นเดียวกับ openjot import | ตรงสัญญา |
+
+### 17.4 ไฟล์ที่ก็อปจากแอปสลิป (พร้อม marker `// copied from scan_ocr_akson@<commit>`)
+
+`BitmapLoader`, `BitmapUtils`, `LinePreprocessor`, `AksonRecognitionEngine`, `CtcGreedyDecoder`,
+`CharsetLoader`, `DbDetPostProcessor`, `DetResize`, `BoxSanity` + โมเดล `det.onnx`, `rec.onnx`, `rec_charset.json`
+**ไม่ก็อป**: `PartyExtractor`, `SlipQr`, `SlipProfiles`, `DirectionClassifier`, `HybridTextDetector`
+
+### 17.5 สถานะ (อัปเดตแล้ว)
+
+**P0–P5 เขียนครบแล้ว** ใน `receipt_ocr/` (ยังไม่ผ่าน CI build) — ดูมือถือ/รายละเอียดต่อที่
+**`receipt_ocr/docs/STATUS.md`** (ค่าที่ล็อก, กติกาความปลอดภัย, ขั้นถัดไป, resume protocol)
+ขั้นถัดไป: Save → push → Actions → **Android Manual Build (receipt)** → แก้ error จาก build แรก
+
+## 18. Resume protocol หลัง compact — อ่านตามลำดับนี้
+
+1. อ่าน **ไฟล์นี้ `docs/STATUS.md`** (ถึง §17) → รู้สถานะ+แผน
+2. อ่าน `docs/DETECTION.md` เฉพาะถ้าจะแตะ det; `docs/PIPELINE.md` ถ้าจะแตะ field
+3. ถ้าทำสลิปต่อ: ดู `result/ocrlab/results/lab-*.json` ล่าสุด → `page.errors` (det-map), `decision`
+4. ถ้าทำใบเสร็จต่อ: เริ่มที่ **§17.5** (P0+P1) — อย่ารื้อ `scan_ocr_akson-main`
+5. ก่อนแก้: บอกผู้ใช้ว่าจะท้าอะไร (1-2 บรรทัด) — ถ้าไม่ชัดให้ใช้ `ask_user_question` ไม่ใช่เดา
+6. หลังแก้: balance check (string-aware, ระวัง backtick + regex ใน scanner), ชื่อเทสต์ห้ามซ้ำ,
+   ชื่อ local val ห้ามซ้ำ scope, และปิดท้ายด้วย **รายการไฟล์ที่ต้อง Save**
+
