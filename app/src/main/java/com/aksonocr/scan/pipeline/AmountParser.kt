@@ -110,10 +110,20 @@ object AmountParser {
                 val before = masked.getOrNull(match.range.first - 1)
                 val after = masked.getOrNull(match.range.last + 1)
                 if (before != null && (before.isLetterOrDigit() || before == '/' || before == ':')) continue
-                if (after != null && (after.isLetterOrDigit() || after == '.' || after == ':')) {
-                    // `15,640.00THB`: a currency code glued to the number is not part of a longer
-                    // token, so the match is still the amount.
-                    if (!startsCurrency(masked.substring(match.range.last + 1))) continue
+                if (after != null) {
+                    if (after.isDigit() || after == ':') continue
+                    if (after == '.') {
+                        // KBank prints the amount as `44.00.` — a trailing period is punctuation,
+                        // not part of the number. Only a period followed by another digit means the
+                        // number continues (`44.00.5`). Without this the whole slip had no amount
+                        // (AMOUNT_MISSING, lab case 20261225-192408).
+                        val next = masked.getOrNull(match.range.last + 2)
+                        if (next != null && next.isDigit()) continue
+                    } else if (after.isLetter()) {
+                        // `15,640.00THB`: a currency code glued to the number is not part of a
+                        // longer token, so the match is still the amount.
+                        if (!startsCurrency(masked.substring(match.range.last + 1))) continue
+                    }
                 }
 
                 val hasDecimals = raw.contains('.') || raw.contains(',')

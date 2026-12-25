@@ -203,4 +203,16 @@ class AmountParserTest {
         assertEquals(true, candidates.any { it.lineIndex == 3 && it.hasLabel })
         assertEquals(4200L, AmountParser.pickMain(candidates)?.satang)
     }
+
+    @Test
+    fun `a trailing period after the amount is punctuation, not part of the number`() {
+        // Real KBank slip 20261225-192408: `จำนวน` / `44.00.` / `บาท` — the amount went missing
+        // completely because a `.` right after the number was rejected as a longer token.
+        val candidates = AmountParser.candidates(listOf("จำนวน", "44.00.", "บาท"))
+
+        assertEquals(4400L, AmountParser.pickMain(candidates)?.satang)
+        // A period that continues the number is still refused.
+        val continued = AmountParser.candidates(listOf("จำนวน", "44.00.5", "บาท"))
+        assertTrue(continued.none { it.satang == 4400L && it.lineIndex == 1 })
+    }
 }
